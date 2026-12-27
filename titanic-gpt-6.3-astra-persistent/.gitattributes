@@ -1,0 +1,4 @@
+# npm run build regenerates both bundles and the static site.
+build/** linguist-generated=true
+build/app.js -diff
+Titanic-What-If.html linguist-generated=true -diff

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>TITANIC: WHAT IF</title><meta name="description" content="Open the ship, explore the decks, and change which of Titanic’s 16 watertight compartments flood."><meta name="theme-color" content="#030910"><link rel="icon" href="data:,"><link rel="stylesheet" href="style.css"></head>
+<body>
+<canvas id="ocean" aria-label="Interactive three-dimensional view of RMS Titanic" tabindex="0"></canvas>
+<div id="loading"><span>TITANIC</span><i></i></div>
+<div id="ui">
+<header>
+ <h1>TITANIC <span>WHAT IF</span></h1>
+ <div class="date"><span id="date">14 APRIL 1912</span><b></b><time id="clock">11:39 PM</time></div>
+</header>
+<nav aria-label="Display">
+ <button id="sound" aria-label="Turn on sound" title="Turn on sound" data-icon="mute"></button>
+ <button id="quality" aria-label="Settings" title="Settings" data-icon="settings" aria-expanded="false"></button>
+ <button id="fullscreen" aria-label="Fullscreen" title="Fullscreen" data-icon="full"></button>
+</nav>
+<div id="settings" class="menu" hidden>
+ <div class="mode"><span class="kicker">Graphics</span><span>Cinematic</span></div>
+ <hr><button id="what">Change damage <kbd>W</kbd></button>
+ <hr><button id="hide">Hide controls <kbd>H</kbd></button>
+ <button id="tips">Controls <kbd>?</kbd></button>
+</div>
+<div id="views" class="menu" hidden role="region" aria-label="Camera switcher">
+ <div id="cameraTabs" role="group" aria-label="Camera lists">
+  <button aria-pressed="true" data-panel="highlights" aria-controls="highlights">Highlights</button>
+  <button aria-pressed="false" data-panel="stop-list" aria-controls="stop-list">All rooms</button>
+  <button aria-pressed="false" data-panel="replays" aria-controls="replays">Replays</button>
+ </div>
+ <div id="highlights" class="cameraList"></div>
+ <div id="stop-list" class="cameraList" hidden></div>
+ <div id="replays" class="cameraList" hidden>
+  <div class="kicker">Iceberg impact</div>
+  <button id="strike">Follow the scrape <kbd>I</kbd></button>
+  <button id="deck">From the forward deck <kbd>D</kbd></button>
+  <button id="observer">From a fixed point <kbd>F</kbd></button>
+  <button id="inspectDamage">Inspect damage <kbd>B</kbd></button>
+ </div>
+</div>
+<div id="help" class="menu" hidden>
+ <div class="kicker">Controls</div>
+ <dl><dt>Orbit</dt><dd>Drag</dd><dt>Zoom</dt><dd>Scroll or pinch</dd><dt>Pan</dt><dd>Shift-drag or two fingers</dd><dt>Play / pause</dt><dd>Space</dd><dt>Rewind / advance</dt><dd>← &nbsp; →</dd><dt>Switch cameras</dt><dd>V</dd><dt>Cinematic tour</dt><dd>C</dd><dt>Cutaway</dt><dd>X</dd><dt>Change damage</dt><dd>W</dd><dt>Hide / show controls</dt><dd>H</dd></dl>
+ <button id="closeHelp">Close</button>
+</div>
+<section id="result" hidden aria-live="polite">
+ <div class="kicker" id="resultLabel"></div><h2 id="outcome"></h2>
+ <div id="elapsed"></div><p id="memory"></p>
+</section>
+<div id="caption" hidden><small></small><strong></strong></div>
+<div id="runStatus" hidden><span class="kicker" id="scenario"></span><b id="wet"></b></div>
+<button id="scar" hidden aria-label="Inspect damage">
+ <span id="scope" hidden></span>
+ <span id="scopeText"><span id="scopePlace"></span><b>Inspect damage <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M7 5h12v12"/></svg></b></span>
+</button>
+<div id="detailLabel" hidden><div class="kicker" id="detailCount"></div><h2 id="detailName"></h2>
+ <div id="detailNote">Starboard · Ice hidden for inspection</div></div>
+<div id="bar">
+ <div id="viewButtons">
+  <button id="cut" aria-pressed="false" title="Toggle cutaway" class="pill" data-icon="cut"><span>Cutaway</span></button>
+  <button id="return" aria-label="Whole ship" class="pill" data-icon="home" hidden><span>Whole ship</span></button>
+ </div>
+ <div id="damageButtons" hidden>
+   <button class="pill" id="leave" data-icon="leave" aria-label="Back to voyage"><span>Back to voyage</span></button>
+   <button class="pill" id="prevJoint" data-icon="prev" title="Previous opening" aria-label="Previous opening"></button>
+   <button class="pill" id="nextJoint" data-icon="next" title="Next opening" aria-label="Next opening"></button>
+ </div>
+ <div id="timeline">
+  <div id="transport">
+   <button id="replay" title="Replay from the start" aria-label="Replay from the start" data-icon="back"></button>
+   <button id="play" aria-label="Pause" title="Pause" data-icon="pause"></button>
+  </div>
+  <span id="timer" aria-hidden="true">0:00 <i>/</i> 1:45</span>
+  <div id="scrub"><div class="track"><i></i><b id="impactMark"></b></div><input type="range" id="line" step=".01" min="0" max="105" value="0" aria-label="Voyage timeline"><output id="hoverTime" hidden></output></div>
+  <button id="speed" title="Playback speed">1×</button>
+ </div>
+ <div id="decisions"><button id="centre" class="pill" hidden data-icon="eye" aria-label="Centre on the damage" title="Centre on the damage"><span>Centre</span></button><button id="skip" class="pill" hidden>Result</button><button id="cameras" class="primary" data-icon="camera" aria-label="Cinematic tour, switch camera" aria-controls="views" aria-expanded="false"><span id="cameraLabel">Cinematic</span><i></i></button></div>
+</div>
+<div id="editor" hidden>
+ <div id="question"><span class="kicker">What if?</span><h2>Where does water get in?</h2>
+   <div id="key"><span>Open to the sea</span><span>Sealed</span></div>
+ </div>
+ <div id="damageMap" aria-hidden="true"></div>
+ <div id="targets" role="group" aria-label="Watertight compartments from stern to bow"></div>
+ <div id="draft" aria-live="polite"></div>
+ <div id="choices">
+  <div id="presets"><button data-mask="63">Historical</button><button data-mask="15">First four</button><button data-mask="31">First five</button><button data-mask="0">None</button><button data-mask="65535">All 16</button></div>
+  <div class="actions"><button id="cancel">Cancel</button><button id="run" class="primary" data-icon="play"><span>Run simulation</span></button></div>
+ </div>
+</div>
+<div id="toast" hidden role="status"></div>
+</div>
+<p id="dedication" hidden></p>
+<button id="show" hidden aria-label="Show controls" data-icon="eye"></button>
+<script src="app.js"></script>
+</body></html>
