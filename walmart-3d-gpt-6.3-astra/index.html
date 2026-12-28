@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+    <meta name="theme-color" content="#e9f1fa" />
+    <title>Supercenter · Store Explorer</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%230659dd' stroke='white' stroke-width='3'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="world" aria-label="Interactive 3D store, drag to rotate, double-click to walk"></canvas>
+      <div id="pins"></div>
+      <header>
+        <button id="location" class="card" title="Store information">
+          <span class="store"><b>Supercenter</b></span>
+        </button>
+        <div id="finder">
+          <div id="searchbox" class="card">
+            <i data-i="Search"></i
+            ><input
+              type="search"
+              id="search"
+              placeholder="Search items, aisles or departments"
+              aria-label="Search items, aisles or departments"
+              autocomplete="off"
+            /><button id="clear" title="Close search"><i data-i="X"></i></button><kbd>/</kbd>
+          </div>
+          <section id="results" class="card" hidden></section>
+        </div>
+        <div class="actions">
+          <button class="card" id="food" title="Switch grocery view">
+            <i data-i="ShoppingBasket"></i><span>Groceries</span></button
+          ><button id="list" class="primary card" title="My list">
+            <i data-i="ShoppingBasket"></i><span>My list</span><b id="count">0</b>
+          </button>
+        </div>
+      </header>
+      <aside id="panel" class="card" hidden></aside>
+      <div id="added" class="card" hidden>
+        <span role="status"></span>
+        <button type="button">Undo</button>
+      </div>
+      <section id="tools" class="card">
+        <button id="fit" title="Reset view (R)"><i data-i="Scan"></i></button>
+        <button id="pinswitch" title="Toggle department labels (L)" class="on"><i data-i="MapPin"></i></button>
+        <div class="rule"></div>
+        <button id="in" title="Zoom in (+)"><i data-i="Plus"></i></button
+        ><button id="out" title="Zoom out (−)"><i data-i="Minus"></i></button>
+      </section>
+      <button id="compass" class="card" title="Face the back of the store">
+        <svg viewBox="0 0 32 32">
+          <path fill="#0665df" d="M16 1L23 19L16 16L9 19Z" />
+          <path fill="#aab8ce" d="M16 31L23 19L16 16L9 19Z" />
+        </svg>
+      </button>
+      <nav class="card">
+        <button data-mode="3d" class="active"><i data-i="Box"></i>3D</button>
+        <button data-mode="walk"><i data-i="PersonStanding"></i>Walk</button>
+      </nav>
+      <button id="motion" title="Toggle shopper movement (P)" class="card">Pause shoppers</button>
+      <div id="tips">
+        <button id="help" title="How to explore" class="card"><i data-i="CircleHelp"></i></button
+        ><span id="hint"></span>
+      </div>
+      <output id="stats" hidden></output
+      ><button id="browse" class="card" hidden><i data-i="ShoppingBasket"></i>Browse nearby</button>
+      <div id="radar" class="card" hidden><canvas width="410" height="268"></canvas><b></b></div>
+      <div id="pad" hidden>
+        <button aria-label="Move forward" data-key="ArrowUp"><i data-i="ChevronUp"></i></button
+        ><button aria-label="Turn left" data-key="ArrowLeft"><i data-i="ChevronLeft"></i></button
+        ><button aria-label="Move backward" data-key="ArrowDown"><i data-i="ChevronDown"></i></button
+        ><button aria-label="Turn right" data-key="ArrowRight"><i data-i="ChevronRight"></i></button>
+      </div>
+      <div id="load">
+        <div></div>
+        Building the store…
+      </div>
+    </main>
+    <script type="module" src="/main.js"></script>
+  </body>
+</html>
