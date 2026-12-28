@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"
+    />
+    <title>Front Lawn · Level 1</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body {
+        margin: 0;
+        background: #14210d;
+        color: #fff;
+        font: 16px system-ui;
+      }
+      canvas {
+        display: block;
+        touch-action: none;
+      }
+      #loading {
+        position: fixed;
+        inset: 46% 0;
+        text-align: center;
+      }
+    </style>
+    <script type="importmap">
+      {
+        "imports": {
+          "cannon-es": "./node_modules/cannon-es/dist/cannon-es.js",
+          "three": "./node_modules/three/build/three.module.js",
+          "three/addons/": "./node_modules/three/examples/jsm/"
+        }
+      }
+    </script>
+    <link rel="stylesheet" href="hud.css" />
+  </head>
+  <body>
+    <div id="loading">Growing the lawn…</div>
+    <div id="hud" hidden>
+      <div id="tray" class="wood">
+        <div id="bank">
+          <div class="sun"></div>
+          <b id="cash">175</b>
+        </div>
+      </div>
+      <div id="top-controls">
+        <button
+          id="sound"
+          class="wood"
+          aria-label="Mute (M)"
+          aria-pressed="true"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 9h4l6-5v16l-6-5H2Z" fill="currentColor" />
+            <g
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-width="2"
+            >
+              <path
+                class="waves"
+                d="M15.5 8.7a5 5 0 0 1 0 6.6M18.6 5.8a9 9 0 0 1 0 12.4"
+              />
+              <path class="cross" d="m16 9 6 6m0-6-6 6" />
+            </g>
+          </svg>
+        </button>
+        <button id="menu" class="wood">Menu</button>
+      </div>
+      <button id="home" class="wood" hidden>Reset view</button>
+      <button id="start" class="action">Start wave</button>
+      <div id="progress">
+        Level 1
+        <div id="meter"><div id="bar"></div></div>
+        <button class="wood" id="speed">1×</button>
+      </div>
+      <div id="notice" role="status" hidden></div>
+      <div id="veil" hidden>
+        <div class="panel wood">
+          <h2 id="title">Paused</h2>
+          <p id="info"></p>
+          <button class="action" id="resume">Resume</button
+          ><button class="action" id="again">Restart</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>

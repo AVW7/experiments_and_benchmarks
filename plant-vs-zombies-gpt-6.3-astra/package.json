@@ -1,0 +1,12 @@
+{
+  "name": "front-lawn",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "cannon-es": "0.20.0",
+    "three": "0.182.0"
+  }
+}
