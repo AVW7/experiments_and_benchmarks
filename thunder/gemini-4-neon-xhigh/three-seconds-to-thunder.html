@@ -1,0 +1,4575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Three Seconds to Thunder</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #070a0f;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  #glcanvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    cursor: grab;
+  }
+  #glcanvas.dragging { cursor: grabbing; }
+  #glcanvas.strike-ready { cursor: crosshair; }
+
+  #enter-overlay {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 52%, rgba(8, 12, 18, 0.16), rgba(5, 8, 13, 0.56));
+    transition: opacity 0.85s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.85s ease;
+    z-index: 20;
+  }
+  #enter-overlay.hidden {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  #enter-btn {
+    appearance: none;
+    border: 1px solid rgba(226, 232, 240, 0.36);
+    background: rgba(10, 15, 23, 0.54);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: rgba(240, 244, 248, 0.94);
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.22em;
+    text-transform: uppercase;
+    padding: 11px 28px;
+    border-radius: 999px;
+    cursor: pointer;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  #enter-btn:hover {
+    background: rgba(20, 29, 42, 0.72);
+    border-color: rgba(235, 242, 250, 0.68);
+    transform: translateY(-1px);
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  }
+  #enter-btn:active {
+    transform: translateY(0) scale(0.98);
+  }
+
+  #diag {
+    position: fixed;
+    top: 14px;
+    left: 14px;
+    z-index: 15;
+    display: none;
+    min-width: 310px;
+    max-width: min(410px, calc(100vw - 28px));
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(190, 210, 230, 0.2);
+    background: rgba(7, 11, 17, 0.74);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    color: #d7e2ee;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.45;
+    pointer-events: none;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  }
+  #diag.visible { display: block; }
+  #diag-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 6px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid rgba(190, 210, 230, 0.15);
+    color: #93acc4;
+    font-size: 10.5px;
+    white-space: nowrap;
+  }
+  #diag table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  #diag th {
+    text-align: right;
+    font-weight: 500;
+    color: #7d96ae;
+    padding: 2px 5px 4px;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+  #diag th:first-child, #diag td:first-child { text-align: left; padding-left: 0; }
+  #diag td {
+    text-align: right;
+    padding: 2px 5px;
+    color: #dce7f2;
+    white-space: nowrap;
+  }
+  #diag tr.pending td.meas { color: #84b6e8; }
+  #diag tr.arrived td.meas { color: #9be5b4; }
+  #diag .empty {
+    color: #7e95ab;
+    font-style: italic;
+    padding: 3px 0 1px;
+  }
+</style>
+</head>
+<body>
+<canvas id="glcanvas"></canvas>
+
+<div id="enter-overlay">
+  <button id="enter-btn" type="button" autofocus>Enter</button>
+</div>
+
+<div id="diag" aria-live="polite">
+  <div id="diag-meta"></div>
+  <div id="diag-body"></div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. CONSTANTS, DETERMINISTIC PRNG & MATH
+  // =========================================================================
+  const STORM_SEED = 0x54533354;
+  const SPEED_OF_SOUND = 343.0; // m/s
+  const FIRST_STRIKE_TIME = 22.0; // seconds after Enter
+  const FIRST_STRIKE_DIST = 1029.0; // exact meters -> 3.000 s delay
+  const CAM_POS = new Float32Array([-0.12, 1.96, 0.58]);
+  const DEFAULT_YAW = 0.015;
+  const DEFAULT_PITCH = -0.055;
+  const DEFAULT_FOV = 56.0;
+
+  function createRng(seed) {
+    let a = seed >>> 0;
+    return function next() {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function smoothstep(e0, e1, x) {
+    const t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+  }
+  function fract(x) { return x - Math.floor(x); }
+
+  function hash2(x, y) {
+    return fract(Math.sin(x * 127.1 + y * 311.7) * 43758.5453123);
+  }
+  function valueNoise2D(x, y) {
+    const ix = Math.floor(x), iy = Math.floor(y);
+    const fx = x - ix, fy = y - iy;
+    const ux = fx * fx * (3.0 - 2.0 * fx);
+    const uy = fy * fy * (3.0 - 2.0 * fy);
+    const a = hash2(ix, iy);
+    const b = hash2(ix + 1, iy);
+    const c = hash2(ix, iy + 1);
+    const d = hash2(ix + 1, iy + 1);
+    return lerp(lerp(a, b, ux), lerp(c, d, ux), uy);
+  }
+  function fbm2D(x, y, octaves = 4) {
+    let v = 0.0, amp = 0.5, freq = 1.0;
+    for (let i = 0; i < octaves; i++) {
+      v += amp * valueNoise2D(x * freq, y * freq);
+      const nx = x * 0.8 - y * 0.6;
+      const ny = x * 0.6 + y * 0.8;
+      x = nx; y = ny;
+      freq *= 2.03;
+      amp *= 0.5;
+    }
+    return v;
+  }
+
+  // Minimal zero-dependency Mat4 utilities (column-major WebGL)
+  const Mat4 = {
+    create() { return new Float32Array(16); },
+    identity(out) {
+      out.fill(0);
+      out[0] = out[5] = out[10] = out[15] = 1;
+      return out;
+    },
+    perspective(out, fovyRad, aspect, near, far) {
+      const f = 1.0 / Math.tan(fovyRad * 0.5);
+      const nf = 1.0 / (near - far);
+      out.fill(0);
+      out[0] = f / aspect;
+      out[5] = f;
+      out[10] = (far + near) * nf;
+      out[11] = -1;
+      out[14] = 2 * far * near * nf;
+      return out;
+    },
+    lookAt(out, eye, target, up) {
+      let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+      let len = Math.hypot(zx, zy, zz) || 1;
+      zx /= len; zy /= len; zz /= len;
+      let xx = up[1] * zz - up[2] * zy;
+      let xy = up[2] * zx - up[0] * zz;
+      let xz = up[0] * zy - up[1] * zx;
+      len = Math.hypot(xx, xy, xz) || 1;
+      xx /= len; xy /= len; xz /= len;
+      const yx = zy * xz - zz * xy;
+      const yy = zz * xx - zx * xz;
+      const yz = zx * xy - zy * xx;
+      out[0] = xx; out[1] = yx; out[2] = zx; out[3] = 0;
+      out[4] = xy; out[5] = yy; out[6] = zy; out[7] = 0;
+      out[8] = xz; out[9] = yz; out[10] = zz; out[11] = 0;
+      out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+      out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+      out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+      out[15] = 1;
+      return out;
+    },
+    multiply(out, a, b) {
+      for (let c = 0; c < 4; c++) {
+        const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+        out[c * 4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
+        out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+        out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+        out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+      }
+      return out;
+    },
+    fromPosRot(out, x, y, z, pitch, yaw, roll) {
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const cr = Math.cos(roll), sr = Math.sin(roll);
+      // Y * X * Z intrinsic Euler
+      out[0] = cy * cr + sy * sp * sr;
+      out[1] = cp * sr;
+      out[2] = -sy * cr + cy * sp * sr;
+      out[3] = 0;
+      out[4] = -cy * sr + sy * sp * cr;
+      out[5] = cp * cr;
+      out[6] = sy * sr + cy * sp * cr;
+      out[7] = 0;
+      out[8] = sy * cp;
+      out[9] = -sp;
+      out[10] = cy * cp;
+      out[11] = 0;
+      out[12] = x;
+      out[13] = y;
+      out[14] = z;
+      out[15] = 1;
+      return out;
+    },
+    invert(out, m) {
+      const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+      const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+      const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+      const a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+      const b00 = a00 * a11 - a01 * a10;
+      const b01 = a00 * a12 - a02 * a10;
+      const b02 = a00 * a13 - a03 * a10;
+      const b03 = a01 * a12 - a02 * a11;
+      const b04 = a01 * a13 - a03 * a11;
+      const b05 = a02 * a13 - a03 * a12;
+      const b06 = a20 * a31 - a21 * a30;
+      const b07 = a20 * a32 - a22 * a30;
+      const b08 = a20 * a33 - a23 * a30;
+      const b09 = a21 * a32 - a22 * a31;
+      const b10 = a21 * a33 - a23 * a31;
+      const b11 = a22 * a33 - a23 * a32;
+      let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+      if (!det) return null;
+      det = 1.0 / det;
+      out[0]  = (a11 * b11 - a12 * b10 + a13 * b09) * det;
+      out[1]  = (a02 * b10 - a01 * b11 - a03 * b09) * det;
+      out[2]  = (a31 * b05 - a32 * b04 + a33 * b03) * det;
+      out[3]  = (a22 * b04 - a21 * b05 - a23 * b03) * det;
+      out[4]  = (a12 * b08 - a10 * b11 - a13 * b07) * det;
+      out[5]  = (a00 * b11 - a02 * b08 + a03 * b07) * det;
+      out[6]  = (a32 * b02 - a30 * b05 - a33 * b01) * det;
+      out[7]  = (a20 * b05 - a22 * b02 + a23 * b01) * det;
+      out[8]  = (a10 * b10 - a11 * b08 + a13 * b06) * det;
+      out[9]  = (a01 * b08 - a00 * b10 - a03 * b06) * det;
+      out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * det;
+      out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * det;
+      out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * det;
+      out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * det;
+      out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * det;
+      out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * det;
+      return out;
+    }
+  };
+
+  // =========================================================================
+  // 2. SHARED TERRAIN, UNIFIED WEATHER SYSTEM & SYNCHRONIZED WAVE MODEL
+  // =========================================================================
+  // Mountain lake basin:
+  // - Boathouse sits over shallow near-shore water (z ~ 0), wooded bank rises behind (z > 4.5).
+  // - Far shore runs near z ~ -1010 m straight ahead, rising into multi-layered pine ridges.
+  // - Side mountain arms enclose the lake left (x ~ -580 m) and right (x ~ +620 m).
+  function getShoreRadius(x, z) {
+    // Organic mountain lake basin signed distance (> 0 means land, < 0 means open lake)
+    const cx = 18.0;
+    const cz = -496.0;
+    const dx = x - cx;
+    const dz = z - cz;
+    const ang = Math.atan2(dx, -dz); // 0 = straight ahead (-Z)
+
+    // Semi-axes: ~512m half-length along Z (near shore around z=+16, far shore around z=-1008), ~660m width
+    let rx = 680.0;
+    let rz = 511.0;
+
+    // Natural headlands and coves
+    const cove =
+      42.0 * Math.sin(ang * 3.0 + 0.55) +
+      26.0 * Math.cos(ang * 5.0 - 0.8) +
+      16.0 * Math.sin(ang * 8.0 + 1.4) +
+      9.0 * Math.cos(ang * 13.0 - 0.3);
+
+    // Pin the near-shore dock cove cleanly behind the boathouse (z > +4.0)
+    const nearFactor = smoothstep(-25.0, 25.0, z);
+    const ellip = Math.hypot(dx / rx, dz / rz);
+    let dist = (ellip - 1.0) * 530.0 - cove * (1.0 - 0.7 * nearFactor);
+
+    // Keep the immediate boathouse bay open and deep enough around the dock & boat
+    const nearBay = Math.hypot(x * 0.45, (z + 24.0) * 0.7);
+    if (nearBay < 38.0) {
+      const clearAmt = 1.0 - smoothstep(14.0, 38.0, nearBay);
+      dist = lerp(dist, (z - 5.2) * 1.4, clearAmt);
+    }
+
+    // Gentle rocky promontory along far shore left-of-center (~azimuth -7.5 deg)
+    // Ensures clean visible far shore right around 1,029 m from camera.
+    const px = x + 135.0;
+    const pz = z + 1018.0;
+    const prom = Math.exp(-(px * px) / (150.0 * 150.0) - (pz * pz) / (110.0 * 110.0));
+    dist += prom * 14.0;
+
+    return dist;
+  }
+
+  function getTerrainHeight(x, z) {
+    const d = getShoreRadius(x, z);
+    if (d <= 0.0) {
+      // Submerged lake bed
+      return Math.max(-18.0, d * 0.14 - 0.35 * smoothstep(0.0, -8.0, d));
+    }
+
+    // Above waterline: shoreline bank -> first pine ridge -> tall secondary ridge
+    const shoreSlope = Math.pow(d, 0.86) * 0.24;
+
+    // Multi-scale mountain ridges using deterministic FBM
+    const n1 = fbm2D(x * 0.0014 + 3.1, z * 0.0014 - 1.7, 4);
+    const n2 = fbm2D(x * 0.0042 - 2.4, z * 0.0042 + 5.2, 3);
+    const ridged1 = 1.0 - Math.abs(n1 * 2.0 - 1.0);
+    const ridged2 = 1.0 - Math.abs(n2 * 2.0 - 1.0);
+
+    // Keep central horizon saddles slightly lower so the pale evening light strip glows cleanly
+    const farMask = smoothstep(-200.0, -900.0, z);
+    const centerValley = 1.0 - 0.28 * Math.exp(-(x * x) / (560.0 * 560.0)) * farMask;
+
+    const firstRidge = smoothstep(10.0, 340.0, d) * (42.0 + 62.0 * ridged1 * ridged1) * centerValley;
+    const backRidge = smoothstep(260.0, 1050.0, d) * (58.0 + 135.0 * ridged1 * ridged2) * centerValley;
+    const detail = smoothstep(6.0, 90.0, d) * (n2 - 0.45) * 20.0;
+
+    // Gentle wooded rise directly behind boathouse so it stays cozy rather than a cliff
+    const backHouseSuppress = smoothstep(-10.0, 60.0, z) * Math.exp(-(x * x) / (120.0 * 120.0));
+    const h = shoreSlope + (firstRidge + backRidge + detail) * (1.0 - 0.78 * backHouseSuppress);
+    return h;
+  }
+
+  // Unified Moving Weather System (EXACT SAME math mirrored in GLSL!)
+  // Realistic summer squall front speed (~17.5 m/s = ~39 mph outflow boundary) starting at z = -222 m
+  // so from eye level you watch the unmistakable dark patch of rough water creep steadily across the lake
+  // for ~12.5 seconds BEFORE the wind arrives at the boathouse!
+  function getWeatherAt(x, z, t) {
+    const frontZ = -222.0 + t * 17.5
+      + 16.0 * Math.sin(x * 0.018 + 0.35)
+      + 7.5 * Math.sin(x * 0.047 - 1.15)
+      + 3.5 * Math.sin(x * 0.095 + t * 0.22);
+
+    const d = frontZ - z; // > 0 means storm front has already arrived at (x, z)
+
+    // Feathery organic cat's-paw gust patches racing ahead of the main dark squall line
+    const g1 = Math.sin(x * 0.055 + z * 0.042 - t * 0.65);
+    const g2 = Math.cos(x * 0.11 - z * 0.068 + t * 0.48);
+    const gustVar = 0.5 + 0.5 * (0.62 * g1 + 0.38 * g2);
+    const catsPaw = smoothstep(-52.0, -4.0, d) * (1.0 - smoothstep(0.0, 26.0, d)) * smoothstep(0.45, 0.90, gustVar) * 0.55;
+
+    // Crisp leading edge of the dark wind patch -> reaches boat (~z=-6.5) at t~12.3s, dock (z=0) at t~12.6s!
+    const mainWind = smoothstep(-14.0, 24.0, d);
+    const postGust = 0.78 + 0.22 * (0.55 + 0.45 * Math.sin(t * 0.85 + x * 0.02 - z * 0.025) * Math.cos(t * 0.47 + x * 0.012));
+    const wind = clamp(0.015 + catsPaw + mainWind * postGust, 0.0, 1.15);
+
+    // Rain curtain trails the leading gust front by ~26 m (~1.5 s at the dock -> first roof ticks at t ~ 14.0 s!)
+    const dRain = d - 26.0;
+    const rainOnset = smoothstep(-5.0, 18.0, dRain);
+    const rainBuild = smoothstep(8.0, 110.0, dRain);
+    const rainPulse = 0.85 + 0.15 * Math.sin(t * 0.52 - z * 0.015 + x * 0.01);
+    const rain = clamp((rainOnset * 0.24 + rainBuild * 0.76) * rainPulse, 0.0, 1.0);
+
+    // Dominant wind blows across the lake (+Z, veering slightly +X)
+    const windAngle = 0.22 + 0.08 * Math.sin(t * 0.31);
+    return {
+      wind,
+      rain,
+      frontDist: d,
+      frontZ,
+      gustPatch: clamp(catsPaw + mainWind, 0.0, 1.0),
+      windDirX: Math.sin(windAngle),
+      windDirZ: Math.cos(windAngle)
+    };
+  }
+
+  // Synchronized 6-wave directional Gerstner/swell spectrum (mirrored in water shader!)
+  const WAVES = [
+    // [dirX, dirZ, wavelength, baseAmp, stormAmp, speedMul, steepness]
+    [ 0.14,  0.99, 13.5, 0.018, 0.048, 1.00, 0.25],
+    [-0.28,  0.96,  8.4, 0.012, 0.036, 1.05, 0.28],
+    [ 0.36,  0.93,  4.8, 0.003, 0.042, 1.12, 0.38],
+    [-0.12,  0.99,  2.9, 0.001, 0.032, 1.18, 0.42],
+    [ 0.48,  0.88,  1.85, 0.000, 0.022, 1.25, 0.44],
+    [-0.42,  0.91,  1.15, 0.000, 0.014, 1.32, 0.46]
+  ];
+
+  function getWaterSurface(x, z, t) {
+    const w = getWeatherAt(x, z, t);
+    const storm = smoothstep(0.05, 0.85, w.wind);
+    // Slightly shelter waves tucked right underneath the back of the boathouse
+    const dockShelter = 1.0 - 0.55 * smoothstep(-2.2, 1.5, z) * (1.0 - smoothstep(1.8, 3.4, Math.abs(x)));
+
+    let y = 0.0;
+    let dHx = 0.0, dHz = 0.0, vy = 0.0;
+    for (let i = 0; i < WAVES.length; i++) {
+      const wv = WAVES[i];
+      const k = (2.0 * Math.PI) / wv[2];
+      const omega = Math.sqrt(9.81 * k) * wv[5];
+      const amp = (wv[3] + wv[4] * storm) * dockShelter;
+      const phase = k * (wv[0] * x + wv[1] * z) - omega * t + i * 1.73;
+      const s = Math.sin(phase);
+      const c = Math.cos(phase);
+      y += amp * s;
+      dHx += amp * k * wv[0] * c;
+      dHz += amp * k * wv[1] * c;
+      vy += -amp * omega * c;
+    }
+    const invLen = 1.0 / Math.hypot(-dHx, 1.0, -dHz);
+    return {
+      y,
+      nx: -dHx * invLen,
+      ny: invLen,
+      nz: -dHz * invLen,
+      vy,
+      wind: w.wind,
+      rain: w.rain
+    };
+  }
+
+  // Solve exact 3D far-shore point at 1,029.000 m from CAM_POS
+  function solveFirstStrikePoint() {
+    // Azimuth slightly left of center (-8.2 deg) so it frames cleanly through doorway beside boat
+    const az = -0.143;
+    const dx = Math.sin(az);
+    const dz = -Math.cos(az);
+    // Binary search radial horizontal distance r such that 3D dist from CAM_POS to (x, getTerrainHeight(x,z), z) == 1029.0
+    let lo = 990.0, hi = 1040.0;
+    for (let i = 0; i < 42; i++) {
+      const mid = 0.5 * (lo + hi);
+      const x = CAM_POS[0] + dx * mid;
+      const z = CAM_POS[2] + dz * mid;
+      const y = Math.max(0.0, getTerrainHeight(x, z));
+      const d3 = Math.hypot(x - CAM_POS[0], y - CAM_POS[1], z - CAM_POS[2]);
+      if (d3 < FIRST_STRIKE_DIST) lo = mid; else hi = mid;
+    }
+    const r = 0.5 * (lo + hi);
+    const x = CAM_POS[0] + dx * r;
+    const z = CAM_POS[2] + dz * r;
+    const y = Math.max(0.0, getTerrainHeight(x, z));
+    return new Float32Array([x, y, z]);
+  }
+  const FIRST_STRIKE_POS = solveFirstStrikePoint();
+
+  // Exact 3D Raycast against boathouse occlusion, lake surface (y=0), and terrain mesh
+  function rayHitsBoathouse(ro, rd) {
+    // Reject clicks hitting the boathouse roof overhang, walls, or dock deck directly
+    // Front eave / roof plane: y = 2.94 + 0.186 * (z + 2.55) for x in [-2.70, 2.70], z in [-2.60, 3.45]
+    const denomRoof = rd[1] - 0.186 * rd[2];
+    if (Math.abs(denomRoof) > 1e-5) {
+      const tRoof = (2.94 + 0.186 * (ro[2] + 2.55) - ro[1]) / denomRoof;
+      if (tRoof > 0.05 && tRoof < 12.0) {
+        const hx = ro[0] + rd[0] * tRoof;
+        const hz = ro[2] + rd[2] * tRoof;
+        if (Math.abs(hx) <= 2.75 && hz >= -2.62 && hz <= 3.5) return true;
+      }
+    }
+    // Left/Right walls (x = +-2.26, z in [-2.05, 3.3], y in [0.45, 4.0])
+    for (const wx of [-2.26, 2.26]) {
+      if (Math.abs(rd[0]) > 1e-5) {
+        const tW = (wx - ro[0]) / rd[0];
+        if (tW > 0.05 && tW < 10.0) {
+          const hy = ro[1] + rd[1] * tW;
+          const hz = ro[2] + rd[2] * tW;
+          if (hz >= -2.08 && hz <= 3.35 && hy >= 0.4 && hy <= 4.1) return true;
+        }
+      }
+    }
+    // Back wall (z = 3.22)
+    if (rd[2] > 1e-5) {
+      const tB = (3.22 - ro[2]) / rd[2];
+      if (tB > 0.05 && tB < 10.0) {
+        const hx = ro[0] + rd[0] * tB;
+        const hy = ro[1] + rd[1] * tB;
+        if (Math.abs(hx) <= 2.4 && hy >= 0.4 && hy <= 4.1) return true;
+      }
+    }
+    // Dock floor inside/front apron (y = 0.50)
+    if (rd[1] < -1e-5) {
+      const tD = (0.50 - ro[1]) / rd[1];
+      if (tD > 0.05 && tD < 10.0) {
+        const hx = ro[0] + rd[0] * tD;
+        const hz = ro[2] + rd[2] * tD;
+        const onMainDock = (Math.abs(hx) <= 2.75 && hz >= -3.12 && hz <= 3.3);
+        const onFingerPier = (hx >= -2.75 && hx <= -1.00 && hz >= -5.65 && hz <= -3.0);
+        if (onMainDock || onFingerPier) return true;
+      }
+    }
+    return false;
+  }
+
+  function pickLakeOrTerrain(ro, rd) {
+    if (rayHitsBoathouse(ro, rd)) return null;
+
+    // 1. Check water plane intersection first (y = 0)
+    let waterT = Infinity;
+    if (rd[1] < -0.0005) {
+      const tw = -ro[1] / rd[1];
+      if (tw > 6.0 && tw < 2600.0) {
+        const wx = ro[0] + rd[0] * tw;
+        const wz = ro[2] + rd[2] * tw;
+        if (getTerrainHeight(wx, wz) < 0.05) {
+          waterT = tw;
+        }
+      }
+    }
+
+    // 2. Raymarch against exact procedural terrain height up to min(waterT, 2800)
+    const maxT = Math.min(waterT, 2750.0);
+    let t = 8.0;
+    let prevT = t;
+    let prevDiff = (ro[1] + rd[1] * t) - getTerrainHeight(ro[0] + rd[0] * t, ro[2] + rd[2] * t);
+    while (t < maxT) {
+      const step = Math.max(2.5, t * 0.012);
+      t = Math.min(maxT, t + step);
+      const px = ro[0] + rd[0] * t;
+      const py = ro[1] + rd[1] * t;
+      const pz = ro[2] + rd[2] * t;
+      const h = getTerrainHeight(px, pz);
+      const diff = py - h;
+      if (diff <= 0.0) {
+        // Binary search exact terrain surface intersection
+        let lo = prevT, hi = t;
+        for (let k = 0; k < 14; k++) {
+          const mid = 0.5 * (lo + hi);
+          const mx = ro[0] + rd[0] * mid;
+          const my = ro[1] + rd[1] * mid;
+          const mz = ro[2] + rd[2] * mid;
+          if (my - getTerrainHeight(mx, mz) > 0.0) lo = mid; else hi = mid;
+        }
+        const hitT = 0.5 * (lo + hi);
+        const hx = ro[0] + rd[0] * hitT;
+        const hz = ro[2] + rd[2] * hitT;
+        const hy = Math.max(0.0, getTerrainHeight(hx, hz));
+        return { pos: new Float32Array([hx, hy, hz]), surface: 'terrain' };
+      }
+      prevT = t;
+      prevDiff = diff;
+    }
+
+    // 3. If no closer terrain blocked the ray and we hit open water, return lake hit!
+    if (isFinite(waterT)) {
+      const wx = ro[0] + rd[0] * waterT;
+      const wz = ro[2] + rd[2] * waterT;
+      return { pos: new Float32Array([wx, 0.0, wz]), surface: 'lake' };
+    }
+    return null;
+  }
+
+  // =========================================================================
+  // 3. WEBGL2 CONTEXT & PROCEDURAL TEXTURES
+  // =========================================================================
+  const canvas = document.getElementById('glcanvas');
+  const gl = canvas.getContext('webgl2', {
+    antialias: true,
+    alpha: false,
+    powerPreference: 'high-performance',
+    preserveDrawingBuffer: false
+  });
+  if (!gl) {
+    document.body.innerHTML = '<div style="color:#d8e2ec;padding:32px;font-family:sans-serif">WebGL2 is required to run Three Seconds to Thunder.</div>';
+    return;
+  }
+
+  const extFloat = gl.getExtension('EXT_color_buffer_float');
+  const extHalfFloat = gl.getExtension('EXT_color_buffer_half_float');
+  const extFloatLinear = gl.getExtension('OES_texture_float_linear');
+  const useHDR = !!(extFloat || extHalfFloat);
+
+  function compileShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      console.error(gl.getShaderInfoLog(s), src);
+      throw new Error('Shader compile error: ' + gl.getShaderInfoLog(s));
+    }
+    return s;
+  }
+
+  function createProgram(vsSrc, fsSrc) {
+    const p = gl.createProgram();
+    gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      throw new Error('Program link error: ' + gl.getProgramInfoLog(p));
+    }
+    const uniforms = {};
+    const count = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < count; i++) {
+      const info = gl.getActiveUniform(p, i);
+      const cleanName = info.name.replace(/\[0\]$/, '');
+      uniforms[cleanName] = gl.getUniformLocation(p, info.name);
+      if (info.name !== cleanName) {
+        uniforms[info.name] = gl.getUniformLocation(p, info.name);
+      }
+    }
+    return { program: p, u: uniforms };
+  }
+
+  function makeTextureRGBA(w, h, data, wrap = gl.REPEAT) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    return tex;
+  }
+
+  function createProceduralTextures() {
+    // 1. Weathered Wood Planks (256x256): RGB = aged cedar/pine, A = height/grain bump
+    const W = 256, H = 256;
+    const wood = new Uint8Array(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const u = x / W, v = y / H;
+        // Wood grain stretching along U
+        const warp = fbm2D(u * 4.0, v * 12.0, 3) * 0.25;
+        const ring = Math.sin((v * 26.0 + warp * 9.0) * Math.PI);
+        const fine = fbm2D(u * 46.0, v * 10.0, 3);
+        const knotDx = (u - 0.34) * 3.5, knotDy = (v - 0.62) * 14.0;
+        const knot = Math.exp(-(knotDx * knotDx + knotDy * knotDy) * 3.5);
+        const fiber = 0.55 + 0.25 * ring + 0.20 * fine - 0.35 * knot;
+
+        // Weathered silvery-warm grey-brown cedar
+        const age = fbm2D(u * 6.0 + 9.2, v * 6.0 + 3.1, 3);
+        const r = clamp((0.36 * fiber + 0.08 * age) * 255, 0, 255);
+        const g = clamp((0.31 * fiber + 0.08 * age) * 255, 0, 255);
+        const b = clamp((0.26 * fiber + 0.09 * age) * 255, 0, 255);
+        const hVal = clamp((0.5 + 0.35 * ring + 0.25 * (fine - 0.5) - 0.3 * knot) * 255, 0, 255);
+        const idx = (y * W + x) * 4;
+        wood[idx] = r; wood[idx + 1] = g; wood[idx + 2] = b; wood[idx + 3] = hVal;
+      }
+    }
+
+    // 2. Galvanized Corrugated Metal (512x512): fine crystalline zinc spangle + weathered seam rust
+    const MW = 512, MH = 512;
+    const metal = new Uint8Array(MW * MH * 4);
+    for (let y = 0; y < MH; y++) {
+      for (let x = 0; x < MW; x++) {
+        const u = x / MW, v = y / MH;
+        // Fine crystalline zinc spangle (authentic small metallic grains, not blocky squares!)
+        const jx = fbm2D(u * 32.0, v * 32.0, 2) * 1.4;
+        const jy = fbm2D(u * 32.0 + 7.1, v * 32.0 + 2.3, 2) * 1.4;
+        const sx = Math.floor(u * 118.0 + jx);
+        const sy = Math.floor(v * 118.0 + jy);
+        const spangle = 0.84 + 0.22 * hash2(sx, sy);
+        const fineGrain = fbm2D(u * 72.0, v * 72.0, 2);
+        const streak = fbm2D(u * 14.0 + 1.3, v * 4.5 + 4.7, 4);
+        // Subtle aged rust concentrated softly near lap seams & condensation streaks
+        const seamDist = Math.abs(fract(u * 4.0) - 0.5) * 2.0;
+        const seamBias = smoothstep(0.62, 0.98, seamDist) * 0.28;
+        const rustField = fbm2D(u * 11.0 + 11.4, v * 7.0 + 2.1, 4) + seamBias;
+        const rustMask = smoothstep(0.66, 0.88, rustField) * 0.78;
+
+        // Weathered zinc steel with subtle warm oxidation
+        const zBase = (0.40 + 0.10 * fineGrain) * spangle * (0.82 + 0.26 * streak);
+        const zR = zBase * 0.96;
+        const zG = zBase * 1.00;
+        const zB = zBase * 1.05;
+        const rR = 0.30 + 0.12 * fineGrain;
+        const rG = 0.17 + 0.06 * fineGrain;
+        const rB = 0.11 + 0.04 * fineGrain;
+
+        const rough = clamp(lerp(0.32 + 0.18 * (1.0 - spangle), 0.84, rustMask), 0.20, 0.94);
+        const idx = (y * MW + x) * 4;
+        metal[idx]     = clamp(lerp(zR, rR, rustMask) * 255, 0, 255);
+        metal[idx + 1] = clamp(lerp(zG, rG, rustMask) * 255, 0, 255);
+        metal[idx + 2] = clamp(lerp(zB, rB, rustMask) * 255, 0, 255);
+        metal[idx + 3] = clamp(rough * 255, 0, 255);
+      }
+    }
+
+    // 3. Weathered Rowboat Painted Clinker Hull (256x256): peeling muted teal/slate paint over worn wood
+    const boat = new Uint8Array(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const u = x / W, v = y / H;
+        const grain = fbm2D(u * 36.0, v * 8.0, 3);
+        const flake = fbm2D(u * 12.0 + 4.0, v * 16.0 + 7.0, 4);
+        // More paint remaining mid-hull, worn & peeling near keel and gunwale
+        const paintRemain = smoothstep(0.42, 0.64, flake + 0.18 * Math.sin(v * Math.PI));
+        const strakeSeam = smoothstep(0.90, 0.99, Math.abs(Math.sin(v * 7.0 * Math.PI)));
+
+        const bareR = 0.34 * (0.75 + 0.45 * grain);
+        const bareG = 0.29 * (0.75 + 0.45 * grain);
+        const bareB = 0.23 * (0.75 + 0.45 * grain);
+
+        const paintR = 0.19 * (0.82 + 0.3 * grain);
+        const paintG = 0.28 * (0.82 + 0.3 * grain);
+        const paintB = 0.30 * (0.82 + 0.3 * grain);
+
+        const seamDark = 1.0 - 0.35 * strakeSeam;
+        const idx = (y * W + x) * 4;
+        boat[idx]     = clamp(lerp(bareR, paintR, paintRemain) * seamDark * 255, 0, 255);
+        boat[idx + 1] = clamp(lerp(bareG, paintG, paintRemain) * seamDark * 255, 0, 255);
+        boat[idx + 2] = clamp(lerp(bareB, paintB, paintRemain) * seamDark * 255, 0, 255);
+        boat[idx + 3] = clamp((0.55 + 0.3 * (grain - 0.5) - 0.35 * strakeSeam) * 255, 0, 255);
+      }
+    }
+
+    // 4. Pine Bough Silhouette Card (256x256): organic dark spruce conifer with spiky needle tiers
+    const pine = new Uint8Array(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        // v = 0 bottom trunk, v = 1 pointed tip
+        const u = (x / W) * 2.0 - 1.0;
+        const v = 1.0 - y / H;
+        const au = Math.abs(u);
+        let alpha = 0.0;
+        let shade = 0.5;
+
+        // Trunk base
+        if (v < 0.16 && au < 0.075) {
+          alpha = 1.0;
+          shade = 0.28;
+        }
+        // Layered drooping spruce tiers
+        if (v >= 0.09 && v <= 0.99) {
+          const t = (v - 0.09) / 0.90;
+          const coneWidth = Math.pow(1.0 - t, 0.86) * 0.88 + 0.03;
+          const tierPhase = fract(t * 7.8 + 0.15);
+          const droop = Math.sin(tierPhase * Math.PI);
+          const branchJitter = fbm2D(u * 9.0 + 3.2, v * 20.0 + 1.1, 3);
+          const needles = fbm2D(u * 28.0 + 7.5, v * 36.0 + 2.4, 2);
+          const edge = coneWidth * (0.58 + 0.44 * droop) * (0.72 + 0.52 * branchJitter);
+          if (au < edge) {
+            const margin = (edge - au) / Math.max(0.05, edge);
+            if (margin > 0.12 || needles > 0.36) {
+              alpha = smoothstep(0.0, 0.14, margin + (needles - 0.34) * 0.6);
+              shade = 0.25 + 0.45 * (1.0 - au / (edge + 0.01)) + 0.25 * tierPhase;
+            }
+          }
+        }
+        const idx = (y * W + x) * 4;
+        pine[idx]     = clamp(shade * 0.18 * 255, 0, 255);
+        pine[idx + 1] = clamp(shade * 0.27 * 255, 0, 255);
+        pine[idx + 2] = clamp(shade * 0.21 * 255, 0, 255);
+        pine[idx + 3] = clamp(alpha * 255, 0, 255);
+      }
+    }
+
+    return {
+      wood: makeTextureRGBA(W, H, wood),
+      metal: makeTextureRGBA(MW, MH, metal),
+      boat: makeTextureRGBA(W, H, boat),
+      pine: makeTextureRGBA(W, H, pine, gl.CLAMP_TO_EDGE)
+    };
+  }
+
+  // =========================================================================
+  // 4. PROCEDURAL 3D GEOMETRY BUILDERS
+  // =========================================================================
+  // Unified solid vertex format: pos(3), normal(3), uv(2), matId(1), tint(3), shelter(1) = 13 floats
+  // matId: 0=wood, 1=corrugated metal, 2=rowboat hull, 3=iron/hardware, 4=frayed rope
+  class MeshBuilder {
+    constructor() {
+      this.verts = [];
+      this.indices = [];
+    }
+    pushVert(px, py, pz, nx, ny, nz, u, v, matId, tr, tg, tb, shelter) {
+      const idx = this.verts.length / 13;
+      this.verts.push(px, py, pz, nx, ny, nz, u, v, matId, tr, tg, tb, shelter);
+      return idx;
+    }
+    addQuad(p0, p1, p2, p3, uv0, uv1, uv2, uv3, matId, tint, shelter) {
+      const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+      const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+      let nx = e1y * e2z - e1z * e2y;
+      let ny = e1z * e2x - e1x * e2z;
+      let nz = e1x * e2y - e1y * e2x;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      nx /= l; ny /= l; nz /= l;
+      const i0 = this.pushVert(p0[0], p0[1], p0[2], nx, ny, nz, uv0[0], uv0[1], matId, tint[0], tint[1], tint[2], shelter);
+      const i1 = this.pushVert(p1[0], p1[1], p1[2], nx, ny, nz, uv1[0], uv1[1], matId, tint[0], tint[1], tint[2], shelter);
+      const i2 = this.pushVert(p2[0], p2[1], p2[2], nx, ny, nz, uv2[0], uv2[1], matId, tint[0], tint[1], tint[2], shelter);
+      const i3 = this.pushVert(p3[0], p3[1], p3[2], nx, ny, nz, uv3[0], uv3[1], matId, tint[0], tint[1], tint[2], shelter);
+      this.indices.push(i0, i1, i2, i0, i2, i3);
+    }
+    addBox(cx, cy, cz, sx, sy, sz, matId, tint, shelter, uvScale = 0.7) {
+      const hx = sx * 0.5, hy = sy * 0.5, hz = sz * 0.5;
+      const x0 = cx - hx, x1 = cx + hx;
+      const y0 = cy - hy, y1 = cy + hy;
+      const z0 = cz - hz, z1 = cz + hz;
+      const uX = sx * uvScale, uY = sy * uvScale, uZ = sz * uvScale;
+      // +Y top
+      this.addQuad([x0,y1,z1],[x1,y1,z1],[x1,y1,z0],[x0,y1,z0], [0,0],[uX,0],[uX,uZ],[0,uZ], matId, tint, shelter);
+      // -Y bottom
+      this.addQuad([x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1], [0,0],[uX,0],[uX,uZ],[0,uZ], matId, tint, Math.min(1.0, shelter + 0.35));
+      // -Z front
+      this.addQuad([x1,y0,z0],[x0,y0,z0],[x0,y1,z0],[x1,y1,z0], [0,0],[uX,0],[uX,uY],[0,uY], matId, tint, shelter);
+      // +Z back
+      this.addQuad([x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1], [0,0],[uX,0],[uX,uY],[0,uY], matId, tint, shelter);
+      // -X left
+      this.addQuad([x0,y0,z0],[x0,y0,z1],[x0,y1,z1],[x0,y1,z0], [0,0],[uZ,0],[uZ,uY],[0,uY], matId, tint, shelter);
+      // +X right
+      this.addQuad([x1,y0,z1],[x1,y0,z0],[x1,y1,z0],[x1,y1,z1], [0,0],[uZ,0],[uZ,uY],[0,uY], matId, tint, shelter);
+    }
+    addBeam(pA, pB, thickness, matId, tint, shelter) {
+      const dx = pB[0] - pA[0], dy = pB[1] - pA[1], dz = pB[2] - pA[2];
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const fx = dx / len, fy = dy / len, fz = dz / len;
+      let ux = 0, uy = 1, uz = 0;
+      if (Math.abs(fy) > 0.92) { ux = 1; uy = 0; }
+      let rx = fy * uz - fz * uy, ry = fz * ux - fx * uz, rz = fx * uy - fy * ux;
+      let rl = Math.hypot(rx, ry, rz) || 1;
+      rx /= rl; ry /= rl; rz /= rl;
+      ux = ry * fz - rz * fy; uy = rz * fx - rx * fz; uz = rx * fy - ry * fx;
+      const h = thickness * 0.5;
+      const corners = (p) => [
+        [p[0] - rx*h - ux*h, p[1] - ry*h - uy*h, p[2] - rz*h - uz*h],
+        [p[0] + rx*h - ux*h, p[1] + ry*h - uy*h, p[2] + rz*h - uz*h],
+        [p[0] + rx*h + ux*h, p[1] + ry*h + uy*h, p[2] + rz*h + uz*h],
+        [p[0] - rx*h + ux*h, p[1] - ry*h + uy*h, p[2] - rz*h + uz*h]
+      ];
+      const cA = corners(pA), cB = corners(pB);
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        this.addQuad(cA[i], cA[j], cB[j], cB[i], [0,0],[0.2,0],[0.2,len*0.7],[0,len*0.7], matId, tint, shelter);
+      }
+      this.addQuad(cA[3], cA[2], cA[1], cA[0], [0,0],[0.2,0],[0.2,0.2],[0,0.2], matId, tint, shelter);
+      this.addQuad(cB[0], cB[1], cB[2], cB[3], [0,0],[0.2,0],[0.2,0.2],[0,0.2], matId, tint, shelter);
+    }
+    addCylinder(cx, y0, y1, cz, radius, segs, matId, tint, shelter) {
+      const base = this.verts.length / 13;
+      const h = y1 - y0;
+      for (let i = 0; i <= segs; i++) {
+        const a = (i / segs) * Math.PI * 2.0;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const u = (i / segs) * radius * 4.0;
+        this.pushVert(cx + ca * radius, y0, cz + sa * radius, ca, 0, sa, u, 0, matId, tint[0], tint[1], tint[2], shelter);
+        this.pushVert(cx + ca * radius, y1, cz + sa * radius, ca, 0, sa, u, h * 0.7, matId, tint[0], tint[1], tint[2], shelter);
+      }
+      for (let i = 0; i < segs; i++) {
+        const i0 = base + i * 2;
+        this.indices.push(i0, i0 + 2, i0 + 3, i0, i0 + 3, i0 + 1);
+      }
+      // Top cap
+      const topC = this.pushVert(cx, y1, cz, 0, 1, 0, 0.5, 0.5, matId, tint[0], tint[1], tint[2], shelter);
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2.0;
+        const a1 = ((i + 1) / segs) * Math.PI * 2.0;
+        const v0 = this.pushVert(cx + Math.cos(a0)*radius, y1, cz + Math.sin(a0)*radius, 0, 1, 0, 0, 0, matId, tint[0], tint[1], tint[2], shelter);
+        const v1 = this.pushVert(cx + Math.cos(a1)*radius, y1, cz + Math.sin(a1)*radius, 0, 1, 0, 1, 0, matId, tint[0], tint[1], tint[2], shelter);
+        this.indices.push(topC, v1, v0);
+      }
+    }
+    buildVAO() {
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      const vbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(this.verts), gl.STATIC_DRAW);
+      const ibo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+      const use32 = (this.verts.length / 13) > 65535;
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, use32 ? new Uint32Array(this.indices) : new Uint16Array(this.indices), gl.STATIC_DRAW);
+      const stride = 13 * 4;
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, stride, 12);
+      gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 2, gl.FLOAT, false, stride, 24);
+      gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 32);
+      gl.enableVertexAttribArray(4); gl.vertexAttribPointer(4, 3, gl.FLOAT, false, stride, 36);
+      gl.enableVertexAttribArray(5); gl.vertexAttribPointer(5, 1, gl.FLOAT, false, stride, 48);
+      gl.bindVertexArray(null);
+      return { vao, count: this.indices.length, type: use32 ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
+    }
+  }
+
+  // Roof slope helper: slopes down toward the lake (-Z) so rainwater runs down every corrugation to the front eave!
+  function getRoofY(z) {
+    // Front eave at z = -2.55 has y = 2.94 m; rises smoothly toward rear wall z = +3.35 (y = 4.04 m)
+    return 2.94 + (z + 2.55) * 0.186;
+  }
+
+  // Mooring cleat positioned cleanly on the outer right edge of the finger pier, clearly visible in foreground!
+  const CLEAT_POS = new Float32Array([-1.10, 0.56, -4.42]);
+
+  function buildBoathouseAndDock() {
+    const rng = createRng(STORM_SEED ^ 0x1A2B3C);
+    const mb = new MeshBuilder();
+    const woodTint = (base = 1.0) => {
+      const j = (rng() - 0.5) * 0.18;
+      return [base + j, base * 0.96 + j * 0.9, base * 0.90 + j * 0.8];
+    };
+
+    // 1. Main Dock & Boathouse Floor Planks (z from -3.10 to +3.25) with visible 14 mm gaps!
+    const plankW = 0.205;
+    const gap = 0.015;
+    for (let z = -3.02; z <= 3.22; z += plankW + gap) {
+      // Shelter mask: dry deeper inside (z > -1.4), transitioning to exposed wet planks outside eave (z < -2.35)
+      const shelter = smoothstep(-2.48, -1.25, z);
+      // Split long planks occasionally with natural board joints
+      const splitX = (rng() - 0.5) * 1.4;
+      const yOff = (rng() - 0.5) * 0.005;
+      mb.addBox(-1.32 + splitX * 0.5, 0.48 + yOff, z, 2.64 + splitX - 0.012, 0.044, plankW, 0, woodTint(0.95), shelter);
+      mb.addBox( 1.32 + splitX * 0.5, 0.48 + yOff, z, 2.64 - splitX - 0.012, 0.044, plankW, 0, woodTint(0.95), shelter);
+    }
+
+    // 2. Left Finger Pier projecting out beside the moored rowboat (x in [-2.60, -1.04], z in [-5.55, -3.14])
+    for (let z = -5.48; z <= -3.20; z += plankW + gap) {
+      const yOff = (rng() - 0.5) * 0.006;
+      mb.addBox(-1.82, 0.478 + yOff, z, 1.56, 0.044, plankW, 0, woodTint(0.88), 0.0);
+    }
+
+    // Sub-deck stringers & fascia trim beams
+    for (const sx of [-2.42, -1.16, 0.0, 1.16, 2.42]) {
+      const zMin = sx <= -1.0 ? -5.52 : -3.08;
+      mb.addBox(sx, 0.37, 0.5 * (zMin + 3.22), 0.13, 0.18, 3.22 - zMin, 0, [0.58, 0.54, 0.48], 0.4);
+    }
+    // Front edge bull-rail fascia
+    mb.addBox(0.76, 0.41, -3.11, 3.74, 0.16, 0.06, 0, [0.76, 0.72, 0.66], 0.0);
+    mb.addBox(-1.82, 0.41, -5.57, 1.60, 0.16, 0.06, 0, [0.72, 0.68, 0.62], 0.0);
+    mb.addBox(-1.02, 0.41, -4.34, 0.06, 0.16, 2.50, 0, [0.72, 0.68, 0.62], 0.0);
+
+    // 3. Weathered Timber Pilings descending below water (y = -2.2 to 0.46 or taller bollard pilings)
+    const pilings = [
+      [-2.48, -5.42, 1.05], [-1.14, -5.42, 0.96],
+      [-2.48, -3.05, 0.45], [-1.14, -3.05, 0.45],
+      [ 0.85, -3.05, 0.45], [ 2.48, -3.05, 0.98],
+      [-2.48, -1.95, 0.45], [ 2.48, -1.95, 0.45],
+      [-2.48,  0.65, 0.45], [ 2.48,  0.65, 0.45],
+      [-2.48,  3.15, 0.45], [ 2.48,  3.15, 0.45]
+    ];
+    for (const [px, pz, topY] of pilings) {
+      mb.addCylinder(px, -2.2, topY, pz, 0.115, 12, 0, [0.64, 0.60, 0.54], pz > -1.8 ? 0.8 : 0.0);
+    }
+
+    // 4. Cast-iron Mooring Cleat mounted on the finger pier edge right at CLEAT_POS
+    const cx = CLEAT_POS[0], cy = 0.502, cz = CLEAT_POS[2];
+    mb.addBox(cx, cy + 0.012, cz, 0.09, 0.024, 0.24, 3, [0.32, 0.34, 0.37], 0.0); // base plate
+    mb.addBox(cx, cy + 0.048, cz - 0.045, 0.045, 0.055, 0.045, 3, [0.28, 0.30, 0.34], 0.0); // neck 1
+    mb.addBox(cx, cy + 0.048, cz + 0.045, 0.045, 0.055, 0.045, 3, [0.28, 0.30, 0.34], 0.0); // neck 2
+    mb.addBox(cx, cy + 0.088, cz, 0.048, 0.036, 0.34, 3, [0.36, 0.38, 0.41], 0.0); // horn bar
+
+    // 5. Boathouse Framing: Heavy Corner Posts, Studs, Wall Plates, Doorway Frame
+    const wallX = 2.26;
+    const postZs = [-1.95, -0.25, 1.45, 3.15];
+    for (const side of [-1, 1]) {
+      const wx = side * wallX;
+      for (const pz of postZs) {
+        const topY = getRoofY(pz) - 0.14;
+        mb.addBox(wx, 0.5 * (0.50 + topY), pz, 0.15, topY - 0.50, 0.15, 0, woodTint(0.84), pz < -1.8 ? 0.45 : 0.95);
+      }
+      // Sloped top wall plate supporting rafters
+      mb.addBeam([wx, getRoofY(-2.0) - 0.14, -2.0], [wx, getRoofY(3.22) - 0.14, 3.22], 0.14, 0, [0.76, 0.72, 0.65], 0.92);
+      // Mid horizontal girts
+      mb.addBox(wx + side * 0.04, 1.65, 0.60, 0.06, 0.11, 5.20, 0, woodTint(0.8), 0.95);
+
+      // Exterior vertical rough-sawn siding boards with hairline gaps for dusk light slits
+      for (let sz = -1.96; sz <= 3.18; sz += 0.225) {
+        const topY = getRoofY(sz) - 0.06;
+        // Leave a small rustic open window bay on the left wall (side == -1, z in [-0.1, 1.3], y in [1.45, 2.35])
+        const isWin = (side === -1 && sz > -0.10 && sz < 1.25);
+        if (isWin) {
+          mb.addBox(wx + side * 0.085, 0.97, sz, 0.028, 0.96, 0.212, 0, woodTint(0.82), 0.85);
+          mb.addBox(wx + side * 0.085, 0.5 * (2.36 + topY), sz, 0.028, topY - 2.36, 0.212, 0, woodTint(0.82), 0.85);
+        } else {
+          mb.addBox(wx + side * 0.085, 0.5 * (0.48 + topY), sz, 0.028, topY - 0.48, 0.212, 0, woodTint(0.82), 0.85);
+        }
+      }
+      if (side === -1) {
+        // Window sill & frame
+        mb.addBox(wx + side * 0.05, 1.44, 0.58, 0.14, 0.06, 1.48, 0, [0.74, 0.68, 0.60], 0.65);
+        mb.addBox(wx + side * 0.05, 2.38, 0.58, 0.14, 0.06, 1.48, 0, [0.74, 0.68, 0.60], 0.85);
+      }
+    }
+
+    // Back wall (z = 3.22) with weathered vertical boards
+    const backTopY = getRoofY(3.22) - 0.08;
+    for (let sx = -2.26; sx <= 2.26; sx += 0.225) {
+      mb.addBox(sx, 0.5 * (0.48 + backTopY), 3.23, 0.212, backTopY - 0.48, 0.032, 0, woodTint(0.76), 1.0);
+    }
+    mb.addBox(0, 1.72, 3.16, 4.56, 0.12, 0.09, 0, [0.68, 0.63, 0.56], 1.0);
+    mb.addBox(0, backTopY - 0.08, 3.15, 4.65, 0.15, 0.14, 0, [0.68, 0.63, 0.56], 1.0);
+
+    // Front doorway header beam tucked neatly under the rafters + rustic diagonal knee braces
+    const frontHeaderY = getRoofY(-1.95) - 0.15;
+    mb.addBox(0, frontHeaderY, -1.95, 4.68, 0.12, 0.13, 0, [0.76, 0.71, 0.64], 0.75);
+    mb.addBeam([-2.20, frontHeaderY - 0.58, -1.95], [-1.62, frontHeaderY - 0.02, -1.95], 0.095, 0, [0.72, 0.67, 0.60], 0.75);
+    mb.addBeam([ 2.20, frontHeaderY - 0.58, -1.95], [ 1.62, frontHeaderY - 0.02, -1.95], 0.095, 0, [0.72, 0.67, 0.60], 0.75);
+
+    // 6. Exposed Roof Rafters & Horizontal Purlins (clearly visible above eye level!)
+    const rafterXs = [-2.22, -1.48, -0.74, 0.0, 0.74, 1.48, 2.22];
+    for (const rx of rafterXs) {
+      mb.addBeam(
+        [rx, getRoofY(-2.48) - 0.09, -2.48],
+        [rx, getRoofY( 3.35) - 0.09,  3.35],
+        0.092, 0, woodTint(0.80), 0.94
+      );
+    }
+    // Horizontal cross tie-beam further back overhead
+    mb.addBox(0, getRoofY(0.55) - 0.34, 0.55, 4.52, 0.11, 0.10, 0, [0.70, 0.65, 0.58], 1.0);
+
+    // Horizontal roof purlins sitting right beneath the corrugated metal ribs
+    const purlinZs = [-2.30, -1.55, -0.78, 0.02, 0.82, 1.64, 2.45, 3.18];
+    for (const pz of purlinZs) {
+      const py = getRoofY(pz) - 0.032;
+      mb.addBox(0, py, pz, 5.20, 0.040, 0.068, 0, woodTint(0.84), pz < -2.1 ? 0.55 : 0.98);
+    }
+
+    // 7. True 3D Sinusoidal Corrugated Galvanized Metal Roof Sheets!
+    // Corrugations run along Z (down the roof slope) so rain drains directly off the front eave lip at z = -2.56!
+    const roofMinX = -2.68, roofMaxX = 2.68;
+    const roofMinZ = -2.56, roofMaxZ = 3.42;
+    const numWaves = 32;
+    const xSegs = numWaves * 6; // 6 quads per corrugation cycle -> crisp smooth metal ribs!
+    const zSegs = 22;
+    const waveAmp = 0.024;
+    const sheetThick = 0.006;
+
+    // Build BOTH underside (downward normal, visible from inside!) and topside (upward normal) + wavy front lip
+    const addCorrugatedSurface = (isTop) => {
+      const base = mb.verts.length / 13;
+      const yBias = isTop ? sheetThick : 0.0;
+      const nSign = isTop ? 1.0 : -1.0;
+      const slopeZ = 0.186;
+      for (let iz = 0; iz <= zSegs; iz++) {
+        const tz = iz / zSegs;
+        const z = lerp(roofMinZ, roofMaxZ, tz);
+        const yBase = getRoofY(z) + yBias;
+        const shelter = isTop ? 0.0 : smoothstep(-2.58, -2.28, z);
+        for (let ix = 0; ix <= xSegs; ix++) {
+          const tx = ix / xSegs;
+          const x = lerp(roofMinX, roofMaxX, tx);
+          const phase = tx * numWaves * Math.PI * 2.0;
+          const yWave = Math.cos(phase) * waveAmp;
+          const dydx = -Math.sin(phase) * waveAmp * (numWaves * Math.PI * 2.0) / (roofMaxX - roofMinX);
+          // Normal to surface y = yBase(z) + yWave(x)
+          let nx = -dydx * nSign;
+          let ny = 1.0 * nSign;
+          let nz = -slopeZ * nSign;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          nx /= nl; ny /= nl; nz /= nl;
+          // Subtle sheet overlap darkening every 8 waves
+          const sheetIdx = Math.floor(tx * 4.0);
+          const tintV = 0.90 + 0.08 * Math.sin(sheetIdx * 2.3 + 0.5);
+          mb.pushVert(x, yBase + yWave, z, nx, ny, nz, tx * 4.5, tz * 4.2, 1, tintV, tintV * 1.01, tintV * 1.03, shelter);
+        }
+      }
+      const row = xSegs + 1;
+      for (let iz = 0; iz < zSegs; iz++) {
+        for (let ix = 0; ix < xSegs; ix++) {
+          const i0 = base + iz * row + ix;
+          const i1 = i0 + 1;
+          const i2 = i0 + row + 1;
+          const i3 = i0 + row;
+          if (isTop) {
+            mb.indices.push(i0, i2, i1, i0, i3, i2);
+          } else {
+            mb.indices.push(i0, i1, i2, i0, i2, i3);
+          }
+        }
+      }
+    };
+    addCorrugatedSurface(false);
+    addCorrugatedSurface(true);
+
+    // 8. Lived-in Details: Old Wooden Oar leaning against right interior post + Hanging Unlit Storm Lantern
+    mb.addBeam([2.04, 0.51, -1.42], [2.14, 2.36, -1.68], 0.036, 0, [0.85, 0.78, 0.68], 0.85);
+    // Oar blade at bottom
+    mb.addBox(2.04, 0.78, -1.44, 0.02, 0.52, 0.13, 0, [0.82, 0.74, 0.62], 0.80);
+
+    // Rusty hanging storm lantern suspended from left doorway post hook
+    mb.addBeam([-2.18, 2.38, -1.86], [-1.92, 2.38, -1.86], 0.020, 3, [0.36, 0.34, 0.32], 0.8);
+    mb.addCylinder(-1.94, 2.27, 2.33, -1.86, 0.052, 10, 3, [0.38, 0.35, 0.32], 0.8); // lantern hood
+    mb.addCylinder(-1.94, 2.09, 2.27, -1.86, 0.038, 10, 1, [0.55, 0.58, 0.62], 0.8); // weathered glass globe
+    mb.addCylinder(-1.94, 2.03, 2.09, -1.86, 0.068, 10, 3, [0.36, 0.33, 0.30], 0.8); // oil base
+
+    return {
+      mesh: mb.buildVAO(),
+      eaveTroughs: (() => {
+        // Realistic uneven corrugated roof runoff:
+        // Only ~7 organic sag/low-point troughs form pouring streams, ~9 form intermittent drips,
+        // leaving the center view naturally clear and realistic instead of uniform vertical bars!
+        const streamSpots = new Set([2, 4, 7, 11, 18, 23, 26, 29]);
+        const dripSpots = new Set([1, 5, 9, 13, 15, 20, 22, 25, 28, 30]);
+        const arr = [];
+        for (let k = 0; k < numWaves; k++) {
+          const tx = (k + 0.5) / numWaves;
+          const x = lerp(roofMinX, roofMaxX, tx);
+          const z = roofMinZ;
+          const y = getRoofY(z) - waveAmp;
+          let kind = 'bead';
+          let bias = 0.16 + 0.18 * rng();
+          if (streamSpots.has(k)) {
+            kind = 'stream';
+            bias = 0.78 + 0.75 * rng();
+          } else if (dripSpots.has(k)) {
+            kind = 'drip';
+            bias = 0.42 + 0.32 * rng();
+          }
+          arr.push({
+            x, y, z, kind, bias,
+            phase: rng() * 100.0,
+            water: 0.0,
+            flow: 0.0,
+            dropPhase: rng()
+          });
+        }
+        return arr;
+      })()
+    };
+  }
+
+  // Build Detailed Clinker-Built Wooden Rowboat (~3.7 m long, ~1.34 m beam)
+  // Local coords: +Z = stern, -Z = bow, Y = 0 at nominal waterline, keel at y ~ -0.22, gunwale at y ~ +0.34..0.46
+  function buildRowboat() {
+    const mb = new MeshBuilder();
+    const L = 1.85; // half-length (total 3.70 m)
+    const uSegs = 22; // lengthwise stations from bow (-L) to stern (+L)
+    const vSegs = 14; // cross-section from port gunwale -> keel -> starboard gunwale
+
+    // Parametric hull shape helper
+    function hullPoint(u, s, inset = 0.0) {
+      // u in [-1 (bow), +1 (stern)], s in [-1 (port gunwale), 0 (keel), +1 (starboard gunwale)]
+      const z = u * L;
+      // Sleek pointed bow tapering smoothly; narrower squared transom stern
+      const bowShape = Math.pow(clamp((u + 1.0) / 1.12, 0.0, 1.0), 0.62);
+      const sternShape = 1.0 - 0.48 * Math.pow(clamp((u - 0.15) / 0.85, 0.0, 1.0), 1.85);
+      const halfBeam = Math.max(0.015, 0.67 * bowShape * sternShape - inset);
+
+      // Sheer line rises gracefully at bow and slightly at stern
+      const sheer = 0.34 + 0.16 * Math.pow(Math.max(0, -u), 1.9) + 0.06 * Math.pow(Math.max(0, u), 2.0);
+      // Keel rocker rises gracefully toward bow and stern (use Math.abs(u) so u < 0 never produces NaN!)
+      const keelY = -0.22 + 0.09 * Math.pow(Math.abs(u), 2.2) + inset * 0.6;
+
+      const absS = Math.abs(s);
+      const signS = s < 0 ? -1 : 1;
+      // Soft wineglass / lapstrake hull cross-section
+      const xFrac = Math.pow(absS, 0.78);
+      const yFrac = Math.pow(absS, 1.65);
+      // Subtle clinker lapstrake ridges along exterior
+      const strakeStep = (inset === 0.0) ? 0.008 * Math.sin(absS * 6.0 * Math.PI) : 0.0;
+
+      const x = signS * (halfBeam * xFrac + strakeStep);
+      const y = lerp(keelY, sheer - inset * 0.25, yFrac);
+      return [x, y, z];
+    }
+
+    // Exterior & Interior hull shells
+    const buildShell = (inset, flipNormal, tint) => {
+      const base = mb.verts.length / 13;
+      const pts = [];
+      for (let iu = 0; iu <= uSegs; iu++) {
+        const u = -1.0 + (2.0 * iu) / uSegs;
+        pts[iu] = [];
+        for (let iv = 0; iv <= vSegs; iv++) {
+          const s = -1.0 + (2.0 * iv) / vSegs;
+          pts[iu][iv] = hullPoint(u, s, inset);
+        }
+      }
+      for (let iu = 0; iu <= uSegs; iu++) {
+        for (let iv = 0; iv <= vSegs; iv++) {
+          const p = pts[iu][iv];
+          const pU0 = pts[Math.max(0, iu - 1)][iv];
+          const pU1 = pts[Math.min(uSegs, iu + 1)][iv];
+          const pV0 = pts[iu][Math.max(0, iv - 1)];
+          const pV1 = pts[iu][Math.min(vSegs, iv + 1)];
+          const dUx = pU1[0] - pU0[0], dUy = pU1[1] - pU0[1], dUz = pU1[2] - pU0[2];
+          const dVx = pV1[0] - pV0[0], dVy = pV1[1] - pV0[1], dVz = pV1[2] - pV0[2];
+          let nx = dUy * dVz - dUz * dVy;
+          let ny = dUz * dVx - dUx * dVz;
+          let nz = dUx * dVy - dUy * dVx;
+          if (flipNormal) { nx = -nx; ny = -ny; nz = -nz; }
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          nx /= nl; ny /= nl; nz /= nl;
+          mb.pushVert(p[0], p[1], p[2], nx, ny, nz, (iu / uSegs) * 2.4, (iv / vSegs) * 1.4, inset === 0 ? 2 : 0, tint[0], tint[1], tint[2], 0.0);
+        }
+      }
+      const row = vSegs + 1;
+      for (let iu = 0; iu < uSegs; iu++) {
+        for (let iv = 0; iv < vSegs; iv++) {
+          const i0 = base + iu * row + iv;
+          const i1 = i0 + 1;
+          const i2 = i0 + row + 1;
+          const i3 = i0 + row;
+          if (!flipNormal) mb.indices.push(i0, i2, i1, i0, i3, i2);
+          else mb.indices.push(i0, i1, i2, i0, i2, i3);
+        }
+      }
+    };
+
+    buildShell(0.0, true, [0.98, 1.00, 1.00]); // Painted clinker exterior (outward normals!)
+    buildShell(0.038, false, [0.82, 0.75, 0.66]); // Weathered bare wood interior (inward normals!)
+
+    // Transom stern board closing u = +1 cleanly
+    for (let iv = 0; iv < vSegs / 2; iv++) {
+      const s0 = -1.0 + (2.0 * iv) / vSegs;
+      const s1 = -1.0 + (2.0 * (iv + 1)) / vSegs;
+      const pL0 = hullPoint(1.0, s0, 0.0), pL1 = hullPoint(1.0, s1, 0.0);
+      const pR0 = hullPoint(1.0, -s0, 0.0), pR1 = hullPoint(1.0, -s1, 0.0);
+      mb.addQuad(pL0, pL1, pR1, pR0, [0,0],[1,0],[1,1],[0,1], 2, [0.9, 0.9, 0.9], 0.0);
+      const iL0 = hullPoint(0.985, s0, 0.03), iL1 = hullPoint(0.985, s1, 0.03);
+      const iR0 = hullPoint(0.985, -s0, 0.03), iR1 = hullPoint(0.985, -s1, 0.03);
+      mb.addQuad(iR0, iR1, iL1, iL0, [0,0],[1,0],[1,1],[0,1], 0, [0.78, 0.72, 0.64], 0.0);
+    }
+
+    // Gunwale cap rails along port & starboard edges
+    for (const side of [-1, 1]) {
+      for (let iu = 0; iu < uSegs; iu++) {
+        const u0 = -1.0 + (2.0 * iu) / uSegs;
+        const u1 = -1.0 + (2.0 * (iu + 1)) / uSegs;
+        const o0 = hullPoint(u0, side, -0.008), o1 = hullPoint(u1, side, -0.008);
+        const i0 = hullPoint(u0, side, 0.044), i1 = hullPoint(u1, side, 0.044);
+        if (side < 0) mb.addQuad(o0, o1, i1, i0, [0,0],[0.3,0],[0.3,0.1],[0,0.1], 0, [0.72, 0.64, 0.54], 0.0);
+        else mb.addQuad(i0, i1, o1, o0, [0,0],[0.3,0],[0.3,0.1],[0,0.1], 0, [0.72, 0.64, 0.54], 0.0);
+      }
+    }
+
+    // Exterior keel & stempost
+    for (let iu = 0; iu < uSegs; iu++) {
+      const u0 = -1.0 + (2.0 * iu) / uSegs;
+      const u1 = -1.0 + (2.0 * (iu + 1)) / uSegs;
+      const k0 = hullPoint(u0, 0, 0.0), k1 = hullPoint(u1, 0, 0.0);
+      mb.addBeam([k0[0], k0[1] - 0.025, k0[2]], [k1[0], k1[1] - 0.025, k1[2]], 0.045, 0, [0.55, 0.50, 0.44], 0.0);
+    }
+
+    // Interior structural bentwood ribs
+    for (const uRib of [-0.62, -0.34, -0.06, 0.22, 0.50, 0.76]) {
+      for (let iv = 1; iv < vSegs - 1; iv++) {
+        const s0 = -1.0 + (2.0 * iv) / vSegs;
+        const s1 = -1.0 + (2.0 * (iv + 1)) / vSegs;
+        const p0 = hullPoint(uRib, s0, 0.042), p1 = hullPoint(uRib, s1, 0.042);
+        mb.addBeam(p0, p1, 0.024, 0, [0.68, 0.60, 0.50], 0.0);
+      }
+    }
+
+    // Slatted duckboard floorboards inside bottom of boat
+    for (let sx = -0.26; sx <= 0.26; sx += 0.104) {
+      mb.addBox(sx, -0.105, 0.06, 0.082, 0.022, 2.15, 0, [0.74, 0.68, 0.59], 0.0);
+    }
+
+    // 3 Wooden Thwart Benches tucked cleanly inside the curved hull (bow seat, rowing thwart, stern seat)
+    const seats = [
+      { u: -0.58, y: 0.23, depth: 0.22, wMul: 0.72 },
+      { u: -0.05, y: 0.19, depth: 0.28, wMul: 0.94 },
+      { u:  0.72, y: 0.21, depth: 0.34, wMul: 0.90 }
+    ];
+    for (const st of seats) {
+      const pL = hullPoint(st.u, -0.82, 0.05);
+      const pR = hullPoint(st.u,  0.82, 0.05);
+      const width = Math.max(0.18, (pR[0] - pL[0]) * st.wMul);
+      mb.addBox(0, st.y, st.u * L, width, 0.032, st.depth, 0, [0.80, 0.73, 0.64], 0.0);
+    }
+
+    // Iron oarlocks mid-ship
+    for (const side of [-1, 1]) {
+      const p = hullPoint(-0.18, side, 0.015);
+      mb.addBox(p[0], p[1] + 0.038, p[2], 0.025, 0.075, 0.035, 3, [0.35, 0.37, 0.40], 0.0);
+      mb.addBox(p[0], p[1] + 0.078, p[2] - 0.026, 0.018, 0.042, 0.016, 3, [0.35, 0.37, 0.40], 0.0);
+      mb.addBox(p[0], p[1] + 0.078, p[2] + 0.026, 0.018, 0.042, 0.016, 3, [0.35, 0.37, 0.40], 0.0);
+    }
+
+    // Bow mooring eye ring (where the frayed rope attaches!)
+    const bowRingLocal = new Float32Array([0.0, 0.44, -1.80]);
+    mb.addCylinder(0, 0.41, 0.48, -1.80, 0.022, 8, 3, [0.38, 0.40, 0.44], 0.0);
+
+    // One weathered spare wooden oar resting diagonally inside the boat!
+    mb.addBeam([-0.18, -0.02, -0.82], [0.22, 0.24, 1.32], 0.034, 0, [0.86, 0.78, 0.67], 0.0);
+
+    return { mesh: mb.buildVAO(), bowRingLocal };
+  }
+
+  // Adaptive high-density water mesh (very fine near boat/dock, smoothly expanding to far shores)
+  function buildWaterMesh() {
+    const nx = 176, nz = 156;
+    const verts = new Float32Array((nx + 1) * (nz + 1) * 2);
+    const indices = new Uint32Array(nx * nz * 6);
+    let ptr = 0;
+    for (let iz = 0; iz <= nz; iz++) {
+      const tz = iz / nz;
+      // Non-linear Z mapping: +4 m under boathouse -> dense near -1..-25 m -> sweeps smoothly to -1350 m!
+      let z;
+      if (tz < 0.10) {
+        z = lerp(4.0, -2.5, tz / 0.10);
+      } else {
+        const u = (tz - 0.10) / 0.90;
+        z = -2.5 - 1380.0 * Math.pow(u, 2.75);
+      }
+      // Width expands gently with distance so lake basin is always completely covered
+      const halfW = 14.0 + Math.abs(Math.min(0, z)) * 0.95;
+      for (let ix = 0; ix <= nx; ix++) {
+        const tx = (ix / nx) * 2.0 - 1.0;
+        // Denser near center sightline & boat
+        const s = Math.sign(tx) * Math.pow(Math.abs(tx), 1.45);
+        const x = s * halfW;
+        verts[ptr++] = x;
+        verts[ptr++] = z;
+      }
+    }
+    let ip = 0;
+    const row = nx + 1;
+    for (let iz = 0; iz < nz; iz++) {
+      for (let ix = 0; ix < nx; ix++) {
+        const i0 = iz * row + ix;
+        const i1 = i0 + 1;
+        const i2 = i0 + row + 1;
+        const i3 = i0 + row;
+        indices[ip++] = i0; indices[ip++] = i1; indices[ip++] = i2;
+        indices[ip++] = i0; indices[ip++] = i2; indices[ip++] = i3;
+      }
+    }
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    return { vao, count: indices.length };
+  }
+
+  // Mountain Lake Amphitheater Terrain Mesh (exact match to getTerrainHeight)
+  function buildTerrainMesh() {
+    const nx = 180, nz = 150;
+    // Polar-warped grid centered around the lake so resolution is concentrated on shorelines & far ridges
+    const verts = new Float32Array((nx + 1) * (nz + 1) * 6); // pos(3) + normal(3)
+    const indices = new Uint32Array(nx * nz * 6);
+    const xMin = -1850, xMax = 1850;
+    const zMin = -2550, zMax = 380;
+
+    let ptr = 0;
+    for (let iz = 0; iz <= nz; iz++) {
+      const tz = iz / nz;
+      // Concentrate Z density around the far shore (-950..-1450) and near shore
+      const z = lerp(zMax, zMin, Math.pow(tz, 1.18));
+      for (let ix = 0; ix <= nx; ix++) {
+        const tx = (ix / nx) * 2.0 - 1.0;
+        const x = Math.sign(tx) * Math.pow(Math.abs(tx), 1.15) * xMax;
+        const y = getTerrainHeight(x, z);
+        const eps = 4.5;
+        const hx = getTerrainHeight(x + eps, z) - getTerrainHeight(x - eps, z);
+        const hz = getTerrainHeight(x, z + eps) - getTerrainHeight(x, z - eps);
+        let nxv = -hx, nyv = 2.0 * eps, nzv = -hz;
+        const nl = Math.hypot(nxv, nyv, nzv) || 1;
+        verts[ptr++] = x; verts[ptr++] = y; verts[ptr++] = z;
+        verts[ptr++] = nxv / nl; verts[ptr++] = nyv / nl; verts[ptr++] = nzv / nl;
+      }
+    }
+    let ip = 0;
+    const row = nx + 1;
+    for (let iz = 0; iz < nz; iz++) {
+      for (let ix = 0; ix < nx; ix++) {
+        const i0 = iz * row + ix;
+        const i1 = i0 + 1;
+        const i2 = i0 + row + 1;
+        const i3 = i0 + row;
+        indices[ip++] = i0; indices[ip++] = i1; indices[ip++] = i2;
+        indices[ip++] = i0; indices[ip++] = i2; indices[ip++] = i3;
+      }
+    }
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    return { vao, count: indices.length };
+  }
+
+  // Instanced Pine Trees along far shore, headlands & ridge silhouettes (spiky conifer skyline!)
+  function buildPineForest() {
+    const rng = createRng(STORM_SEED ^ 0x4F2A91);
+    // Crossed 2-quad conifer geometry (looks full 3D from any angle)
+    const quadVerts = new Float32Array([
+      // Quad A (X plane)
+      -0.5, 0.0, 0.0, 0, 1,
+       0.5, 0.0, 0.0, 1, 1,
+       0.5, 1.0, 0.0, 1, 0,
+      -0.5, 1.0, 0.0, 0, 0,
+      // Quad B (Z plane)
+       0.0, 0.0,-0.5, 0, 1,
+       0.0, 0.0, 0.5, 1, 1,
+       0.0, 1.0, 0.5, 1, 0,
+       0.0, 1.0,-0.5, 0, 0
+    ]);
+    const quadIdx = new Uint16Array([0,1,2, 0,2,3, 4,5,6, 4,6,7]);
+
+    const maxTrees = 3200;
+    const inst = new Float32Array(maxTrees * 4); // x, y, z, scale/seed packed
+    let count = 0;
+
+    // 1. Dense shoreline & lower-ridge pines around the visible lake rim
+    for (let tries = 0; tries < 18000 && count < maxTrees; tries++) {
+      let x, z;
+      if (count < 1700) {
+        // Focus along far shore & central mountain ridges visible through doorway
+        const ang = (rng() - 0.5) * 1.95;
+        const dist = 940.0 + rng() * 980.0;
+        x = Math.sin(ang) * dist * 1.12;
+        z = -Math.cos(ang) * dist;
+      } else {
+        // Side headlands & near wooded banks
+        const ang = (rng() - 0.5) * Math.PI * 1.85;
+        const dist = 160.0 + rng() * 1450.0;
+        x = Math.sin(ang) * dist;
+        z = -Math.cos(ang) * dist;
+      }
+      // Keep immediate boathouse clearing open
+      if (Math.hypot(x, z) < 34.0) continue;
+      const h = getTerrainHeight(x, z);
+      if (h < 1.8 || h > 240.0) continue;
+      const scale = (14.0 + rng() * 17.0) * (1.0 + 0.35 * smoothstep(1000.0, 1900.0, Math.hypot(x, z)));
+      inst[count * 4]     = x;
+      inst[count * 4 + 1] = h - 1.5;
+      inst[count * 4 + 2] = z;
+      inst[count * 4 + 3] = scale;
+      count++;
+    }
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, quadVerts, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
+
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, quadIdx, gl.STATIC_DRAW);
+
+    const instVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, instVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, inst.subarray(0, count * 4), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, 0);
+    gl.vertexAttribDivisor(2, 1);
+
+    gl.bindVertexArray(null);
+    return { vao, idxCount: quadIdx.length, instCount: count };
+  }
+
+  // Instanced 3D Raindrop Streaks
+  function buildRainSystem() {
+    const rng = createRng(STORM_SEED ^ 0x7711CC);
+    const quad = new Float32Array([
+      -0.5, 0.0, 0, 0,
+       0.5, 0.0, 1, 0,
+       0.5, 1.0, 1, 1,
+      -0.5, 1.0, 0, 1
+    ]);
+    const idx = new Uint16Array([0,1,2, 0,2,3]);
+    const count = 2600;
+    const data = new Float32Array(count * 4); // seedX, seedY, seedZ, speed/size
+    for (let i = 0; i < count; i++) {
+      data[i * 4]     = rng();
+      data[i * 4 + 1] = rng();
+      data[i * 4 + 2] = rng();
+      data[i * 4 + 3] = 0.72 + rng() * 0.55;
+    }
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, quad, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+    const ivbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, ivbo);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, 0);
+    gl.vertexAttribDivisor(2, 1);
+    gl.bindVertexArray(null);
+    return { vao, count };
+  }
+
+  // Dynamic Buffers for Rope, Eave Runoff Streams, and Lightning Bolts
+  function createDynamicMesh(maxVerts, maxIndices, strideFloats, attribs) {
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, maxVerts * strideFloats * 4, gl.DYNAMIC_DRAW);
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, maxIndices * 2, gl.DYNAMIC_DRAW);
+    for (const [loc, size, offset] of attribs) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, strideFloats * 4, offset * 4);
+    }
+    gl.bindVertexArray(null);
+    return {
+      vao, vbo, ibo,
+      vData: new Float32Array(maxVerts * strideFloats),
+      iData: new Uint16Array(maxIndices),
+      count: 0
+    };
+  }
+
+  // =========================================================================
+  // 5. WEBGL2 SHADERS (SHARED WEATHER / WAVE / LIGHTING GLSL)
+  // =========================================================================
+  const GLSL_COMMON_WEATHER = `
+    uniform float uTime;
+    uniform vec3 uCamPos;
+    uniform float uWetness;
+    // Up to 4 simultaneous active lightning flashes
+    // uFlashPos[i]: xyz = impact pos, w = current HDR flash intensity
+    // uFlashTop[i]: xyz = cloud attachment pos, w = bolt seed/age
+    uniform vec4 uFlashPos[4];
+    uniform vec4 uFlashTop[4];
+
+    float hash21(vec2 p) {
+      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+    }
+    float vnoise(vec2 p) {
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      vec2 u = f * f * (3.0 - 2.0 * f);
+      return mix(
+        mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+        mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+        u.y
+      );
+    }
+    float fbm(vec2 p) {
+      float v = 0.0;
+      float a = 0.5;
+      mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+      for (int i = 0; i < 4; i++) {
+        v += a * vnoise(p);
+        p = rot * p * 2.03;
+        a *= 0.5;
+      }
+      return v;
+    }
+
+    // Exact match to CPU getWeatherAt(x, z, uTime) -> returns vec3(wind, rain, gustPatch)
+    vec3 evalWeather(vec2 xz) {
+      float frontZ = -222.0 + uTime * 17.5
+        + 16.0 * sin(xz.x * 0.018 + 0.35)
+        + 7.5 * sin(xz.x * 0.047 - 1.15)
+        + 3.5 * sin(xz.x * 0.095 + uTime * 0.22);
+      float d = frontZ - xz.y;
+      float g1 = sin(xz.x * 0.055 + xz.y * 0.042 - uTime * 0.65);
+      float g2 = cos(xz.x * 0.11 - xz.y * 0.068 + uTime * 0.48);
+      float gustVar = 0.5 + 0.5 * (0.62 * g1 + 0.38 * g2);
+      float catsPaw = smoothstep(-52.0, -4.0, d) * (1.0 - smoothstep(0.0, 26.0, d)) * smoothstep(0.45, 0.90, gustVar) * 0.55;
+      float mainWind = smoothstep(-14.0, 24.0, d);
+      float postGust = 0.78 + 0.22 * (0.55 + 0.45 * sin(uTime * 0.85 + xz.x * 0.02 - xz.y * 0.025) * cos(uTime * 0.47 + xz.x * 0.012));
+      float wind = clamp(0.015 + catsPaw + mainWind * postGust, 0.0, 1.15);
+
+      float dRain = d - 26.0;
+      float rainOnset = smoothstep(-5.0, 18.0, dRain);
+      float rainBuild = smoothstep(8.0, 110.0, dRain);
+      float rainPulse = 0.85 + 0.15 * sin(uTime * 0.52 - xz.y * 0.015 + xz.x * 0.01);
+      float rain = clamp((rainOnset * 0.24 + rainBuild * 0.76) * rainPulse, 0.0, 1.0);
+      return vec3(wind, rain, clamp(catsPaw + mainWind, 0.0, 1.0));
+    }
+
+    // Shared Sky + Pale Evening Light Strip + Low Advancing Storm Shelf Cloud
+    vec3 evalSky(vec3 dir, float isReflection) {
+      vec3 d = normalize(dir);
+      float elev = max(d.y, -0.02);
+      float stormProg = clamp((uTime - 2.0) / 24.0, 0.0, 1.0);
+
+      // Luminous strip of pale evening light separating dark pine ridges from low shelf of clouds
+      float azGlow = 0.72 + 0.36 * exp(-pow(d.x * 1.35, 2.0)) * smoothstep(0.2, -0.35, d.z);
+      float stripCenter = mix(0.078, 0.068, stormProg);
+      float strip = exp(-pow((elev - stripCenter) / 0.044, 2.0));
+      float horizonGlow = exp(-max(elev, 0.0) * 16.0);
+
+      vec3 warmEvening = vec3(1.02, 0.88, 0.70) * (0.92 - 0.20 * stormProg);
+      vec3 coolPearl   = vec3(0.42, 0.54, 0.66) * (0.82 - 0.16 * stormProg);
+      vec3 zenithDark  = vec3(0.022, 0.034, 0.056);
+
+      vec3 sky = mix(zenithDark, coolPearl, smoothstep(0.28, 0.04, elev));
+      sky += warmEvening * (0.72 * strip + 0.28 * horizonGlow) * azGlow;
+
+      // Low, dramatic dark shelf of summer storm clouds (arcus) rolling forward!
+      float shelfBase = mix(0.128, 0.104, stormProg)
+        + 0.014 * sin(d.x * 5.0 + 0.4)
+        + 0.008 * cos(d.x * 11.5 - 0.6);
+      vec2 cloudUV = d.xz / (max(elev, 0.05) + 0.055) * 0.44;
+      cloudUV.y -= uTime * 0.032;
+
+      float c1 = fbm(cloudUV * 1.5 + vec2(1.7, 3.2));
+      float c2 = fbm(cloudUV * 3.8 - vec2(uTime * 0.014, uTime * 0.048));
+      float cBillow = c1 * 0.64 + c2 * 0.36;
+
+      // Crisp overhanging shelf cloud base sitting cleanly above the pale evening strip
+      float shelfEdge = smoothstep(shelfBase - 0.018, shelfBase + 0.042, elev + (c2 - 0.5) * 0.028);
+      vec3 cloudUnderDark = vec3(0.024, 0.034, 0.054);
+      vec3 cloudUnderMid  = vec3(0.088, 0.112, 0.152);
+      // Warm evening under-lighting hugging the ragged lower lip of the shelf cloud
+      float rimLight = smoothstep(shelfBase + 0.075, shelfBase - 0.006, elev) * shelfEdge * (0.35 + 0.65 * c2) * azGlow;
+      vec3 cloudCol = mix(cloudUnderDark, cloudUnderMid, smoothstep(0.26, 0.78, cBillow));
+      cloudCol += vec3(0.46, 0.41, 0.34) * rimLight * 0.38;
+
+      // Dark turbulent arcus roll tier right behind the leading shelf lip
+      float rollBand = exp(-pow((elev - (shelfBase + 0.046)) / 0.030, 2.0)) * (0.45 + 0.55 * c1);
+      cloudCol *= (1.0 - 0.48 * rollBand);
+
+      sky = mix(sky, cloudCol, shelfEdge * 0.98);
+
+      // Localized internal cloud illumination from active lightning bolts!
+      for (int i = 0; i < 4; i++) {
+        float inten = uFlashPos[i].w;
+        if (inten > 0.001) {
+          vec3 toCloud = normalize(uFlashTop[i].xyz - uCamPos);
+          float align = max(dot(d, toCloud), 1e-4);
+          float wideGlow = pow(align, 4.0) * 0.55 + pow(align, 18.0) * 1.75 + pow(align, 64.0) * 3.0;
+          float cloudScatter = (0.35 + 0.95 * shelfEdge * (0.55 + 0.85 * cBillow));
+          sky += vec3(0.58, 0.74, 1.0) * inten * wideGlow * cloudScatter * (isReflection > 0.5 ? 0.85 : 1.0);
+          sky += vec3(0.14, 0.19, 0.28) * inten * (0.25 + 0.45 * shelfEdge);
+        }
+      }
+
+      return sky;
+    }
+  `;
+
+  // ---- 1. SKY SHADER ----
+  const skyProg = createProgram(`#version 300 es
+    precision highp float;
+    const vec2 POS[3] = vec2[](vec2(-1.0,-1.0), vec2(3.0,-1.0), vec2(-1.0,3.0));
+    out vec2 vUv;
+    void main() {
+      vec2 p = POS[gl_VertexID];
+      vUv = p;
+      gl_Position = vec4(p, 0.9999, 1.0);
+    }
+  `, `#version 300 es
+    precision highp float;
+    in vec2 vUv;
+    uniform mat4 uInvViewProj;
+    ${GLSL_COMMON_WEATHER}
+    out vec4 outColor;
+    void main() {
+      vec4 farPt = uInvViewProj * vec4(vUv, 1.0, 1.0);
+      vec3 dir = normalize(farPt.xyz / farPt.w - uCamPos);
+      vec3 col = evalSky(dir, 0.0);
+      outColor = vec4(col, 1.0);
+    }
+  `);
+
+  // ---- 2. MOUNTAIN TERRAIN SHADER ----
+  const terrainProg = createProgram(`#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aNorm;
+    uniform mat4 uViewProj;
+    out vec3 vPos;
+    out vec3 vNorm;
+    void main() {
+      vPos = aPos;
+      vNorm = aNorm;
+      gl_Position = uViewProj * vec4(aPos, 1.0);
+    }
+  `, `#version 300 es
+    precision highp float;
+    in vec3 vPos;
+    in vec3 vNorm;
+    ${GLSL_COMMON_WEATHER}
+    out vec4 outColor;
+
+    void main() {
+      if (vPos.y < -0.6) discard;
+      vec3 N = length(vNorm) > 1e-4 ? normalize(vNorm) : vec3(0.0, 1.0, 0.0);
+      vec3 V = normalize(uCamPos - vPos + vec3(1e-5));
+      float dist = length(uCamPos - vPos);
+      vec3 w = evalWeather(vPos.xz);
+
+      // Rocky wet shoreline transitioning into dark alpine conifer forest slopes
+      float rockNoise = fbm(vPos.xz * 0.035);
+      float canopyNoise = fbm(vPos.xz * 0.14);
+      float slopeRock = smoothstep(0.68, 0.90, 1.0 - N.y);
+      float shoreRock = 1.0 - smoothstep(1.2, 10.5, vPos.y);
+      float rockMask = clamp(max(slopeRock, shoreRock), 0.0, 1.0);
+
+      vec3 forestCol = mix(vec3(0.022, 0.038, 0.028), vec3(0.042, 0.062, 0.046), canopyNoise);
+      vec3 rockCol = mix(vec3(0.055, 0.060, 0.066), vec3(0.095, 0.098, 0.105), rockNoise);
+      // Dark wet waterline band on shore rocks
+      float wetLine = 1.0 - smoothstep(0.0, 1.8, vPos.y);
+      vec3 albedo = mix(forestCol, rockCol, rockMask) * mix(1.0, 0.55, max(wetLine, w.y * 0.65));
+
+      // Evening dusk ambient + subtle horizon skylight
+      vec3 sunDir = normalize(vec3(0.05, 0.22, -0.97));
+      float ndl = max(dot(N, sunDir), 0.0);
+      vec3 skyAmb = vec3(0.08, 0.11, 0.15) * (0.45 + 0.55 * N.y);
+      vec3 col = albedo * (skyAmb + vec3(0.24, 0.22, 0.19) * ndl * 0.65);
+
+      // Dynamic lightning illumination on mountain ridges & shoreline!
+      for (int i = 0; i < 4; i++) {
+        float inten = uFlashPos[i].w;
+        if (inten > 0.001) {
+          // Light comes from strike channel mid-point so nearby terrain lights dramatically!
+          vec3 lightP = mix(uFlashPos[i].xyz, uFlashTop[i].xyz, 0.22) + vec3(0.0, 14.0, 0.0);
+          vec3 Lvec = lightP - vPos;
+          float dL = length(Lvec);
+          vec3 L = Lvec / max(dL, 1.0);
+          float atten = 1.0 / (1.0 + dL * dL * 0.000018);
+          float diff = max(dot(N, L), 0.0) * 0.85 + 0.15;
+          // Wet rock specular catch near strike
+          vec3 H = normalize(L + V + vec3(1e-5));
+          float spec = pow(max(dot(N, H), 1e-4), 28.0) * (rockMask * 0.5 + w.y * 0.4);
+          col += (albedo * diff * 2.2 + vec3(0.22) * spec) * vec3(0.68, 0.82, 1.0) * inten * atten * 2.4;
+        }
+      }
+
+      // Atmospheric perspective: keep pine ridges deep, dark, and crisp in calm air; add cool mist as rain arrives!
+      vec3 valleyFogCol = vec3(0.055, 0.072, 0.094) + vec3(0.05, 0.055, 0.06) * smoothstep(0.0, 120.0, vPos.y);
+      float baseFog = 1.0 - exp(-dist * 0.00018);
+      float ridgeMist = exp(-max(vPos.y, 0.0) * 0.022) * 0.18;
+      float rainVeil = w.y * (1.0 - exp(-dist * 0.00048)) * 0.42;
+      float fogAmt = clamp(baseFog + ridgeMist + rainVeil, 0.0, 0.72);
+      col = mix(col, valleyFogCol, fogAmt);
+
+      outColor = vec4(col, 1.0);
+    }
+  `);
+
+  // ---- 3. INSTANCED PINE FOREST SHADER ----
+  const pineProg = createProgram(`#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 aVert;
+    layout(location=1) in vec2 aUv;
+    layout(location=2) in vec4 aInst; // xyz = world pos, w = scale
+    uniform mat4 uViewProj;
+    ${GLSL_COMMON_WEATHER}
+    out vec2 vUv;
+    out vec3 vPos;
+    out float vScale;
+    void main() {
+      vec3 w = evalWeather(aInst.xz);
+      float sway = sin(uTime * 2.4 + aInst.x * 0.13 + aInst.z * 0.11) * w.x * 0.065 * aVert.y * aVert.y;
+      vec3 p = aInst.xyz + vec3(aVert.x * aInst.w * 0.44 + sway * aInst.w, aVert.y * aInst.w, aVert.z * aInst.w * 0.44);
+      vPos = p;
+      vUv = aUv;
+      vScale = aInst.w;
+      gl_Position = uViewProj * vec4(p, 1.0);
+    }
+  `, `#version 300 es
+    precision highp float;
+    in vec2 vUv;
+    in vec3 vPos;
+    in float vScale;
+    uniform sampler2D uPineTex;
+    ${GLSL_COMMON_WEATHER}
+    out vec4 outColor;
+    void main() {
+      vec4 tex = texture(uPineTex, vUv);
+      if (tex.a < 0.38) discard;
+      float dist = length(uCamPos - vPos);
+      vec3 w = evalWeather(vPos.xz);
+      // Deep natural dusk spruce color blending organically with dark forested ridges
+      vec3 col = tex.rgb * vec3(0.22, 0.26, 0.24) * (0.52 + 0.48 * (1.0 - vUv.y));
+
+      // Lightning illumination on pine ridges near the strike!
+      for (int i = 0; i < 4; i++) {
+        float inten = uFlashPos[i].w;
+        if (inten > 0.001) {
+          vec3 lightP = mix(uFlashPos[i].xyz, uFlashTop[i].xyz, 0.18) + vec3(0.0, 12.0, 0.0);
+          float dL = length(lightP - vPos);
+          float atten = 1.0 / (1.0 + dL * dL * 0.000022);
+          col += vec3(0.11, 0.17, 0.22) * inten * atten * (0.7 + 1.1 * (1.0 - vUv.y)) * 2.5;
+        }
+      }
+
+      vec3 fogCol = vec3(0.052, 0.068, 0.088);
+      float fogAmt = clamp((1.0 - exp(-dist * 0.00018)) + w.y * (1.0 - exp(-dist * 0.00046)) * 0.38, 0.0, 0.66);
+      col = mix(col, fogCol, fogAmt);
+      outColor = vec4(col, 1.0);
+    }
+  `);
+
+  // ---- 4. LAKE WATER SHADER (WATERLINE REALISM, GUST PATCH, RAIN RINGS, BROKEN BOLT REFLECTION) ----
+  const waterProg = createProgram(`#version 300 es
+    precision highp float;
+    layout(location=0) in vec2 aXZ;
+    uniform mat4 uViewProj;
+    ${GLSL_COMMON_WEATHER}
+
+    out vec3 vPos;
+    out vec3 vBaseNorm;
+    out vec3 vWeather;
+
+    void main() {
+      vec3 w = evalWeather(aXZ);
+      float storm = smoothstep(0.05, 0.85, w.x);
+      float dockShelter = 1.0 - 0.55 * smoothstep(-2.2, 1.5, aXZ.y) * (1.0 - smoothstep(1.8, 3.4, abs(aXZ.x)));
+
+      // Exact same 6-wave spectrum as CPU getWaterSurface()!
+      const vec2 D[6] = vec2[](
+        vec2( 0.14, 0.99), vec2(-0.28, 0.96), vec2( 0.36, 0.93),
+        vec2(-0.12, 0.99), vec2( 0.48, 0.88), vec2(-0.42, 0.91)
+      );
+      const float WL[6]  = float[](13.5, 8.4, 4.8, 2.9, 1.85, 1.15);
+      const float BA[6]  = float[](0.018, 0.012, 0.003, 0.001, 0.000, 0.000);
+      const float SA[6]  = float[](0.048, 0.036, 0.042, 0.032, 0.022, 0.014);
+      const float SP[6]  = float[](1.00, 1.05, 1.12, 1.18, 1.25, 1.32);
+
+      float y = 0.0;
+      float dHx = 0.0, dHz = 0.0;
+      for (int i = 0; i < 6; i++) {
+        float k = 6.2831853 / WL[i];
+        float omega = sqrt(9.81 * k) * SP[i];
+        float amp = (BA[i] + SA[i] * storm) * dockShelter;
+        float phase = k * dot(D[i], aXZ) - omega * uTime + float(i) * 1.73;
+        float s = sin(phase);
+        float c = cos(phase);
+        y += amp * s;
+        dHx += amp * k * D[i].x * c;
+        dHz += amp * k * D[i].y * c;
+      }
+
+      vPos = vec3(aXZ.x, y, aXZ.y);
+      vBaseNorm = normalize(vec3(-dHx, 1.0, -dHz));
+      vWeather = w;
+      gl_Position = uViewProj * vec4(vPos, 1.0);
+    }
+  `, `#version 300 es
+    precision highp float;
+    in vec3 vPos;
+    in vec3 vBaseNorm;
+    in vec3 vWeather;
+
+    uniform vec4 uBoatPose;     // xy = world xz, z = cosYaw, w = sinYaw
+    uniform float uBoatSlap;    // recent hull water slap energy (0..1)
+    uniform float uEaveFlow;    // eave pouring intensity (0..1)
+    // 6 trunk control points per active bolt (4 * 6 = 24 vec3) for true broken bolt reflection!
+    uniform vec3 uBoltPts[24];
+    ${GLSL_COMMON_WEATHER}
+
+    out vec4 outColor;
+
+    // Expanding raindrop concentric ripple ring gradient
+    vec2 rainRingsLayer(vec2 p, float scale, float speed, float density, float seedOff) {
+      vec2 sp = p * scale;
+      vec2 cell = floor(sp);
+      vec2 f = fract(sp);
+      vec2 grad = vec2(0.0);
+      for (int oy = -1; oy <= 1; oy++) {
+        for (int ox = -1; ox <= 1; ox++) {
+          vec2 c = cell + vec2(float(ox), float(oy));
+          float rnd = hash21(c + seedOff);
+          if (rnd > density) continue;
+          float tCycle = uTime * speed + hash21(c * 1.73 + seedOff + 7.1) * 8.0;
+          float age = fract(tCycle);
+          float id = floor(tCycle);
+          vec2 center = vec2(hash21(c + id * 13.1 + seedOff), hash21(c * 1.9 + id * 7.7 + seedOff));
+          vec2 diff = (vec2(float(ox), float(oy)) + center) - f;
+          float dist = length(diff) + 1e-4;
+          float radius = age * 0.92;
+          float dr = dist - radius;
+          float env = exp(-dr * dr * 58.0) * (1.0 - age) * smoothstep(0.0, 0.08, age);
+          float wave = sin(dr * 36.0) * env;
+          grad += (diff / dist) * wave;
+        }
+      }
+      return grad;
+    }
+
+    // Approximate mountain ridge skyline elevation for crisp inverted lake reflections
+    float approxRidgeElev(vec3 dir) {
+      float az = atan(dir.x, -dir.z);
+      float base = 0.056
+        + 0.018 * sin(az * 4.0 + 0.6)
+        + 0.012 * cos(az * 9.0 - 0.8)
+        + 0.008 * sin(az * 19.0 + 1.3)
+        + 0.004 * cos(az * 37.0);
+      // Side headlands sit higher in elevation
+      base += 0.035 * smoothstep(0.35, 1.35, abs(az));
+      return base;
+    }
+
+    // Distance from ray (ro, rd) to 3D line segment (a, b) -> angular closeness for bolt reflection!
+    float raySegAngDist(vec3 ro, vec3 rd, vec3 a, vec3 b) {
+      vec3 pa = a - ro;
+      vec3 ba = b - a;
+      // Project onto ray to find closest point along segment in direction space
+      vec3 da = normalize(pa);
+      vec3 db = normalize(b - ro);
+      // Sample 3 midpoints along segment in angular space (fast & accurate for reflected rays!)
+      float best = 1e6;
+      for (int k = 0; k < 4; k++) {
+        vec3 s = mix(a, b, float(k) / 3.0);
+        vec3 toS = s - ro;
+        float lenS = length(toS);
+        vec3 dS = toS / max(lenS, 1.0);
+        float c = dot(rd, dS);
+        if (c > 0.0) {
+          float sinA = length(cross(rd, dS));
+          best = min(best, sinA);
+        }
+      }
+      return best;
+    }
+
+    void main() {
+      vec3 V = normalize(uCamPos - vPos);
+      float camDist = length(uCamPos - vPos);
+      vec3 w = evalWeather(vPos.xz);
+      float wind = w.x;
+      float rain = w.y;
+
+      // ---- 1. Boat Hull Waterline Cutout & Slap Wake ----
+      vec2 relB = vPos.xz - uBoatPose.xy;
+      // Rotate world offset into boat-local frame (bow = -lz, stern = +lz)
+      float cY = uBoatPose.z, sY = uBoatPose.w;
+      vec2 bl = vec2(relB.x * cY - relB.y * sY, relB.x * sY + relB.y * cY);
+      float uBoat = clamp(bl.y / 1.72, -1.0, 1.0);
+      float bowSh = pow(clamp((uBoat + 1.0) / 1.14, 0.001, 1.0), 0.72);
+      float sternSh = 1.0 - 0.52 * pow(clamp((uBoat - 0.15) / 0.85, 0.001, 1.0), 1.85);
+      // Keep cutout strictly tucked inside the outer wooden hull walls so it NEVER exposes sky outside the bow!
+      float halfBeam = max(0.03, 0.46 * bowSh * sternSh);
+      float hullEllip = (bl.x * bl.x) / (halfBeam * halfBeam) + (bl.y * bl.y) / (1.58 * 1.58);
+      if (hullEllip < 0.78 && abs(bl.y) < 1.52) discard;
+
+      // Exterior waterline proximity uses true outer beam for accurate meniscus & slap wake!
+      float outerBeam = max(0.06, 0.62 * bowSh * sternSh);
+      float outerEllip = (bl.x * bl.x) / (outerBeam * outerBeam) + (bl.y * bl.y) / (1.82 * 1.82);
+      float hullDist = max(0.0, sqrt(outerEllip) - 0.96);
+      float hullAO = smoothstep(0.0, 0.52, hullDist);
+      float hullMeniscus = exp(-hullDist * 22.0);
+
+      // Animated water-slap ripple ring radiating out from the wooden hull!
+      float slapRing = sin(hullDist * 26.0 - uTime * 7.5) * exp(-hullDist * 3.8) * (0.14 + 0.55 * uBoatSlap);
+
+      // ---- 2. Anti-Aliased Capillary Wind Ripples (drives dramatic dark advancing gust patch!) ----
+      vec3 N = normalize(vBaseNorm);
+      // Distance mip-attenuation eliminates far specular aliasing while preserving silky lake surface!
+      float aaMid  = 1.0 / (1.0 + camDist * 0.012);
+      float aaFine = 1.0 / (1.0 + camDist * 0.055);
+
+      vec2 wFlow = vec2(0.16, 0.98) * uTime;
+      vec2 p1 = vPos.xz * 0.38 - wFlow * 0.55;
+      vec2 p2 = vPos.xz * 1.35 - wFlow * 1.15;
+      vec2 p3 = vPos.xz * 3.60 - wFlow * 2.05;
+      float e = 0.10;
+      float nA = fbm(p1);
+      float nAx = fbm(p1 + vec2(e, 0.0)) - nA;
+      float nAz = fbm(p1 + vec2(0.0, e)) - nA;
+
+      float nB = vnoise(p2) * 0.65 + vnoise(p3) * 0.35 * aaFine;
+      float nBx = (vnoise(p2 + vec2(e, 0.0)) * 0.65 + vnoise(p3 + vec2(e*2.0, 0.0)) * 0.35 * aaFine) - nB;
+      float nBz = (vnoise(p2 + vec2(0.0, e)) * 0.65 + vnoise(p3 + vec2(0.0, e*2.0)) * 0.35 * aaFine) - nB;
+
+      // Glassy calm evening lake ahead of the squall vs. dark wind-ruffled patch inside it!
+      float gustRough = smoothstep(0.04, 0.62, wind);
+      float capScale = mix(0.008, 0.145, gustRough);
+      vec2 capGrad = ((vec2(nAx, nAz) * 1.35 * aaMid) + (vec2(nBx, nBz) * 0.95 * aaFine)) / e * capScale;
+
+      // ---- 3. Scattered Raindrop Splash Rings (driven by same weather rain field!) ----
+      vec2 rainGrad = vec2(0.0);
+      float rainVis = smoothstep(95.0, 12.0, camDist);
+      float underRoof = (1.0 - smoothstep(2.35, 2.70, abs(vPos.x))) * smoothstep(-2.62, -2.25, vPos.z) * (1.0 - smoothstep(3.2, 3.6, vPos.z));
+      float localRain = rain * (1.0 - underRoof);
+      if (localRain > 0.01 && rainVis > 0.01) {
+        float dens = clamp(localRain * 0.78, 0.0, 0.80);
+        rainGrad += rainRingsLayer(vPos.xz, 0.82, 0.76, dens * 0.85, 1.3) * 0.24;
+        rainGrad += rainRingsLayer(vPos.xz + vec2(4.7, -2.9), 1.40, 1.02, dens, 17.9) * 0.18;
+        rainGrad += rainRingsLayer(vPos.xz * 1.12 - vec2(1.9, 6.2), 2.25, 1.28, dens * 0.72, 41.2) * 0.13;
+        rainGrad *= rainVis * smoothstep(0.01, 0.20, localRain);
+      }
+
+      // Eave-drip impact rings directly along the front roof drip line (z ~ -2.56)!
+      if (uEaveFlow > 0.02 && camDist < 16.0) {
+        float dEaveZ = abs(vPos.z + 2.58);
+        float inEaveX = 1.0 - smoothstep(2.60, 2.95, abs(vPos.x));
+        if (dEaveZ < 1.1 && inEaveX > 0.01) {
+          vec2 eGrad = rainRingsLayer(vec2(vPos.x * 2.1, vPos.z * 2.1), 1.25, 1.55, 0.65 * uEaveFlow, 91.4);
+          rainGrad += eGrad * exp(-dEaveZ * 2.8) * inEaveX * uEaveFlow * 0.26;
+        }
+      }
+
+      // Hull slap ripple normal perturbation
+      vec2 hullDir = normalize(relB + vec2(1e-4));
+      // Gently damp steep vertex wave normals at distance too so no harsh specular banding occurs
+      vec3 smoothBaseN = normalize(vec3(N.x * (0.35 + 0.65 * aaMid), N.y, N.z * (0.35 + 0.65 * aaMid)));
+      vec2 totalGrad = capGrad + rainGrad + hullDir * slapRing * 0.20;
+      N = normalize(vec3(smoothBaseN.x - totalGrad.x, smoothBaseN.y, smoothBaseN.z - totalGrad.y));
+
+      // ---- 4. Physically Based Fresnel & Roughness-Convolved Reflections ----
+      float ndv = clamp(dot(N, V), 0.001, 0.999);
+      float fresnel = 0.02 + 0.96 * pow(1.0 - ndv, 4.4);
+
+      vec3 R = reflect(-V, N);
+      R.y = max(R.y, 0.005);
+
+      // Balanced silky silver-slate evening reflection on calm glassy lake (natural dusk mirror, never over-exposed!)
+      vec3 reflSharp = evalSky(R, 1.0) * 0.44;
+      float calmTwilight = exp(-max(R.y - 0.012, 0.0) * 12.0) * smoothstep(0.35, -0.25, R.z);
+      reflSharp += vec3(0.11, 0.10, 0.085) * calmTwilight * (1.0 - gustRough * 0.92);
+
+      // Reflect dark pine mountain ridges upside-down cleanly near the far shore!
+      float ridgeH = approxRidgeElev(R);
+      float shoreReflBand = smoothstep(-280.0, -960.0, vPos.z);
+      float ridgeMask = smoothstep(ridgeH + 0.012, ridgeH - 0.009, R.y) * smoothstep(0.3, -0.25, R.z) * (0.22 + 0.68 * shoreReflBand);
+      vec3 ridgeReflCol = vec3(0.014, 0.022, 0.026) + vec3(0.010, 0.015, 0.020) * smoothstep(0.0, ridgeH, R.y);
+      for (int i = 0; i < 4; i++) {
+        if (uFlashPos[i].w > 0.001) {
+          ridgeReflCol += vec3(0.05, 0.075, 0.11) * uFlashPos[i].w;
+        }
+      }
+      reflSharp = mix(reflSharp, ridgeReflCol, ridgeMask);
+
+      // Physically rough wind-whipped capillary waves scatter reflections upward into the dark storm clouds!
+      // Creates an unmistakable, velvety DARK CHARCOAL PATCH OF ROUGH WATER marching across the pale glassy lake!
+      vec3 Rcloud = normalize(vec3(R.x * 0.55, max(R.y + 0.30, 0.32), R.z * 0.55));
+      vec3 darkStormRefl = evalSky(Rcloud, 1.0) * 0.45 + vec3(0.010, 0.018, 0.028);
+      // Crisp directional wind-ripple micro-texture inside the dark squall band
+      float waveletTex = 0.68 + 0.64 * vnoise(vPos.xz * vec2(0.65, 1.75) - wFlow * 1.65);
+      vec3 reflRough = mix(reflSharp * 0.24, darkStormRefl, 0.80) * waveletTex;
+
+      // Blend cleanly across the advancing gust front!
+      vec3 refl = mix(reflSharp, reflRough, gustRough);
+
+      // Boathouse & dock overhang shadow / interior reflection darkening
+      float dockShadowX = 1.0 - smoothstep(2.3, 3.6, abs(vPos.x));
+      float dockShadowZ = smoothstep(-5.8, -1.6, vPos.z);
+      float fingerShadow = (1.0 - smoothstep(0.0, 0.85, abs(vPos.x + 1.82) - 0.78)) * smoothstep(-6.0, -5.0, vPos.z) * (1.0 - smoothstep(-3.0, -2.4, vPos.z));
+      float shelterShadow = clamp(max(dockShadowX * dockShadowZ * 0.76, fingerShadow * 0.58), 0.0, 0.82);
+      refl *= (1.0 - shelterShadow);
+
+      // Deep dark alpine lake water body color
+      vec3 deepWater = vec3(0.008, 0.017, 0.023) * (1.0 - 0.45 * shelterShadow);
+      vec3 col = mix(deepWater, refl, clamp(fresnel * 1.04, 0.0, 0.96));
+
+      // Crisp delicate specular glint on expanding concentric raindrop splash rings!
+      float ringSparkle = length(rainGrad);
+      col += vec3(0.46, 0.52, 0.58) * smoothstep(0.015, 0.22, ringSparkle) * (0.28 + 0.52 * fresnel);
+
+      // Subtle hull meniscus waterline collar & gentle wind foam
+      float chopFoam = smoothstep(0.16, 0.30, length(capGrad)) * gustRough * 0.12;
+      float meniscus = (hullMeniscus * (0.28 + 0.42 * uBoatSlap) + chopFoam) * (1.0 - 0.5 * shelterShadow);
+      col = mix(col, vec3(0.42, 0.48, 0.54), clamp(meniscus, 0.0, 0.62));
+      col *= mix(0.42, 1.0, hullAO);
+
+      // ---- 5. BROKEN LIGHTNING BOLT REFLECTION ON THE WAVES! ----
+      for (int i = 0; i < 4; i++) {
+        float inten = uFlashPos[i].w;
+        if (inten > 0.001) {
+          vec3 strikeP = uFlashPos[i].xyz;
+          vec3 strikeTop = uFlashTop[i].xyz;
+
+          // A. True broken channel reflection: test wave-perturbed reflected ray against actual 3D bolt segments!
+          float minAng = 1e6;
+          int baseIdx = i * 6;
+          for (int s = 0; s < 5; s++) {
+            float a = raySegAngDist(vPos, R, uBoltPts[baseIdx + s], uBoltPts[baseIdx + s + 1]);
+            minAng = min(minAng, a);
+          }
+          // Sharp electric broken filament across wave facets + wider blue-violet halo!
+          float coreBroken = exp(-minAng * minAng * 2600.0);
+          float haloBroken = exp(-minAng * minAng * 120.0);
+          vec3 boltRefl = (vec3(1.5, 1.65, 2.0) * coreBroken * 3.8 + vec3(0.36, 0.58, 1.0) * haloBroken * 1.15);
+
+          // B. GGX-like glistening wave specular glitter path toward the strike column
+          vec3 midBolt = mix(strikeP, strikeTop, 0.16);
+          vec3 Lvec = midBolt - vPos;
+          float dL = length(Lvec);
+          vec3 L = Lvec / max(dL, 1.0);
+          vec3 H = normalize(L + V + vec3(1e-5));
+          float ndh = max(dot(N, H), 1e-4);
+          float specGlint = pow(ndh, mix(180.0, 38.0, gustRough)) * 2.4 + pow(ndh, 14.0) * 0.25;
+
+          // C. Intense local water surface illumination right around a lake impact point!
+          float impactDist = length(strikeP - vPos);
+          float impactGlow = exp(-impactDist * 0.045) * 4.5 + exp(-impactDist * 0.008) * 0.65;
+
+          // Raindrop rings flash electric silver when lightning strikes!
+          float ringFlash = ringSparkle * 1.6 * (1.0 / (1.0 + dL * 0.002));
+
+          float atten = 1.0 / (1.0 + dL * dL * 0.0000035);
+          col += (boltRefl * (0.45 + 0.55 * fresnel) + vec3(0.70, 0.85, 1.0) * (specGlint * atten + impactGlow + ringFlash))
+                 * inten * (1.0 - shelterShadow * 0.72);
+        }
+      }
+
+      // Distance haze blending cleanly into the dark shoreline mist
+      vec3 fogCol = vec3(0.052, 0.068, 0.088);
+      float fogAmt = clamp((1.0 - exp(-camDist * 0.00018)) + rain * (1.0 - exp(-camDist * 0.00046)) * 0.42, 0.0, 0.70);
+      col = mix(col, fogCol, fogAmt);
+
+      outColor = vec4(col, 1.0);
+    }
+  `);
+
+  // ---- 5. SOLID PBR SHADER (BOATHOUSE, CORRUGATED METAL ROOF, WET PLANKS, ROWBOAT, FRAYED ROPE) ----
+  const solidProg = createProgram(`#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aNorm;
+    layout(location=2) in vec2 aUv;
+    layout(location=3) in float aMatId;
+    layout(location=4) in vec3 aTint;
+    layout(location=5) in float aShelter;
+
+    uniform mat4 uViewProj;
+    uniform mat4 uModel;
+    uniform mat3 uNormalMat;
+
+    out vec3 vPos;
+    out vec3 vNorm;
+    out vec2 vUv;
+    out float vMatId;
+    out vec3 vTint;
+    out float vShelter;
+
+    void main() {
+      vec4 wp = uModel * vec4(aPos, 1.0);
+      vPos = wp.xyz;
+      vNorm = normalize(uNormalMat * aNorm);
+      vUv = aUv;
+      vMatId = aMatId;
+      vTint = aTint;
+      vShelter = aShelter;
+      gl_Position = uViewProj * wp;
+    }
+  `, `#version 300 es
+    precision highp float;
+    in vec3 vPos;
+    in vec3 vNorm;
+    in vec2 vUv;
+    in float vMatId;
+    in vec3 vTint;
+    in float vShelter;
+
+    uniform sampler2D uWoodTex;
+    uniform sampler2D uMetalTex;
+    uniform sampler2D uBoatTex;
+    ${GLSL_COMMON_WEATHER}
+
+    out vec4 outColor;
+
+    float ggxSpec(vec3 N, vec3 V, vec3 L, float rough) {
+      vec3 hv = L + V;
+      float hLen = length(hv);
+      if (hLen < 1e-4) return 0.0;
+      vec3 H = hv / hLen;
+      float ndh = clamp(dot(N, H), 0.0, 1.0);
+      float ndl = clamp(dot(N, L), 0.0, 1.0);
+      float ndv = clamp(dot(N, V), 0.001, 1.0);
+      float a = max(rough * rough, 0.012);
+      float a2 = a * a;
+      float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+      float D = a2 / (3.14159265 * denom * denom + 1e-5);
+      float k = (rough + 1.0) * (rough + 1.0) * 0.125;
+      float G = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+      return min((D * G) / (4.0 * ndv * ndl + 0.002), 18.0);
+    }
+
+    void main() {
+      vec3 N = length(vNorm) > 1e-4 ? normalize(vNorm) : vec3(0.0, 1.0, 0.0);
+      vec3 V = normalize(uCamPos - vPos + vec3(1e-5));
+      int mat = int(vMatId + 0.5);
+
+      vec3 albedo = vec3(0.3);
+      float rough = 0.78;
+      float metallic = 0.0;
+      float bump = 0.5;
+
+      if (mat == 0) {
+        // Weathered wood planks, rafters, pilings
+        vec4 t = texture(uWoodTex, vUv);
+        albedo = t.rgb * vTint;
+        bump = t.a;
+        rough = 0.84 - 0.12 * bump;
+        // Dark mossy wet tide band on pilings near water level (y < 0.35)!
+        float tideWet = (1.0 - smoothstep(0.0, 0.38, vPos.y)) * step(vPos.y, 0.42);
+        albedo = mix(albedo, albedo * vec3(0.36, 0.44, 0.32), tideWet * 0.85);
+        rough = mix(rough, 0.18, tideWet);
+      } else if (mat == 1) {
+        // Corrugated galvanized metal roof (underside & topside)
+        vec4 t = texture(uMetalTex, vUv);
+        albedo = t.rgb * vTint;
+        rough = t.a;
+        metallic = 0.78 * (1.0 - smoothstep(0.55, 0.85, rough));
+      } else if (mat == 2) {
+        // Weathered painted clinker rowboat hull
+        vec4 t = texture(uBoatTex, vUv);
+        albedo = t.rgb * vTint;
+        bump = t.a;
+        rough = 0.66;
+        // Permanently dark wet waterline band on lower hull!
+        float hullWet = 1.0 - smoothstep(-0.02, 0.18, vPos.y);
+        albedo *= mix(1.0, 0.46, hullWet);
+        rough = mix(rough, 0.14, hullWet);
+      } else if (mat == 3) {
+        // Cast iron cleat, oarlocks, lantern hardware
+        albedo = vec3(0.14, 0.15, 0.17) * vTint;
+        rough = 0.46;
+        metallic = 0.72;
+      } else {
+        // Frayed twisted hemp mooring rope
+        float twist = 0.5 + 0.5 * sin(vUv.x * 38.0 + vUv.y * 12.566);
+        float fiber = vnoise(vUv * vec2(80.0, 20.0));
+        albedo = vec3(0.46, 0.39, 0.28) * vTint * (0.72 + 0.38 * twist) * (0.85 + 0.3 * fiber);
+        rough = 0.94;
+      }
+
+      // ---- Dynamic Rain Wetness (exterior planks, boat, rope, doorway splash zone) ----
+      float expose = 1.0 - clamp(vShelter, 0.0, 1.0);
+      // Slight blowing-rain mist dampening just inside the open doorway
+      float windSpray = smoothstep(-0.9, -2.25, vPos.z) * 0.42;
+      float wet = clamp(uWetness * max(expose, windSpray), 0.0, 1.0);
+
+      // Horizontal wet planks collect glossy water sheen + micro raindrop ripples!
+      float upFace = smoothstep(0.55, 0.92, N.y);
+      float puddle = fbm(vPos.xz * 2.4 + vec2(3.1, 1.7));
+      float wetGloss = wet * mix(0.65, 1.0, upFace * smoothstep(0.28, 0.72, puddle));
+
+      albedo *= mix(1.0, 0.44, wet * (1.0 - metallic * 0.7));
+      rough = mix(rough, 0.075, wetGloss * (1.0 - metallic * 0.4));
+
+      // Subtle micro-bump normal perturbation from wood grain & wet plank rain ripples
+      vec3 dPdx = clamp(dFdx(vPos), vec3(-0.18), vec3(0.18));
+      float grainD = (bump - 0.5) * 0.12;
+      if (wetGloss > 0.1 && upFace > 0.5) {
+        float rip = sin(vPos.x * 28.0 + uTime * 9.0) * cos(vPos.z * 28.0 - uTime * 8.0) * 0.018 * wetGloss * evalWeather(vPos.xz).y;
+        N = normalize(N + vec3(rip, 0.0, rip * 0.8));
+      } else {
+        vec3 nPert = N + (dPdx * grainD) * 0.35;
+        N = length(nPert) > 1e-4 ? normalize(nPert) : N;
+      }
+
+      // ---- Evening Skylight & Doorway Ambient Lighting ----
+      // Main ambient enters through the open front doorway (-Z) from the pale evening horizon!
+      float doorwayOpen = smoothstep(3.4, -2.2, vPos.z);
+      vec3 horizonDir = normalize(vec3(0.05, 0.18, -0.98));
+      vec3 waterBounceDir = normalize(vec3(0.02, -0.62, -0.78));
+
+      vec3 F0 = mix(vec3(0.04), albedo, metallic);
+      float ndv = clamp(dot(N, V), 0.001, 0.999);
+      vec3 fresnel = F0 + (1.0 - F0) * pow(1.0 - ndv, 5.0);
+
+      // Soft warm-pearl horizon skylight + cool dark sky dome + subtle upward lake bounce onto roof underside!
+      float hDiff = max(dot(N, horizonDir), 0.0);
+      float bDiff = max(dot(N, waterBounceDir), 0.0);
+      float skyHem = 0.5 + 0.5 * N.y;
+
+      vec3 eveningLight = vec3(0.54, 0.50, 0.44) * (0.72 - 0.16 * uWetness);
+      vec3 coolSky      = vec3(0.085, 0.115, 0.155);
+      vec3 lakeBounce   = vec3(0.16, 0.19, 0.22) * (0.45 + 0.55 * doorwayOpen);
+
+      vec3 diffuseCol = albedo * (1.0 - metallic);
+      vec3 col = diffuseCol * (
+        coolSky * (0.30 + 0.70 * skyHem) * (0.28 + 0.72 * doorwayOpen) +
+        eveningLight * hDiff * (0.35 + 0.65 * doorwayOpen) * 0.62 +
+        lakeBounce * bDiff * 0.55
+      );
+
+      // Environment specular reflection (makes wet planks & galvanized roof ribs catch the pale evening strip!)
+      vec3 R = reflect(-V, N);
+      vec3 envRefl = evalSky(vec3(R.x, max(R.y, 0.01), R.z), 1.0);
+      float specVis = (1.0 - rough) * (1.0 - rough) * (0.28 + 0.72 * doorwayOpen);
+      col += envRefl * fresnel * specVis * mix(0.65, 1.35, wetGloss);
+      // Grazing evening specular glint on wet dock planks & galvanized ribs
+      float eveSpec = ggxSpec(N, V, horizonDir, rough);
+      col += eveningLight * fresnel * eveSpec * (0.35 + 0.65 * doorwayOpen) * 0.65;
+
+      // ---- DYNAMIC MULTI-BOLT LIGHTNING ILLUMINATION! ----
+      // Lights up EVERY wet plank, the entire UNDERSIDE of the corrugated metal roof (via water bounce!), rafters, boat, and rope!
+      for (int i = 0; i < 4; i++) {
+        float inten = uFlashPos[i].w;
+        if (inten > 0.001) {
+          vec3 strikeMid = mix(uFlashPos[i].xyz, uFlashTop[i].xyz, 0.15);
+          vec3 toStrike = strikeMid - vPos;
+          float dS = length(toStrike);
+          vec3 L = toStrike / max(dS, 1.0);
+
+          // Nearby strikes blaze dramatically; 1,029 m far-shore strike still vividly reveals every wet plank & roof rib!
+          float distScale = 1.0 / (1.0 + dS * 0.0014 + dS * dS * 0.0000018);
+          float flashPower = inten * (0.95 + 2.8 * distScale);
+          vec3 flashCol = vec3(0.70, 0.84, 1.0);
+
+          // 1. Direct strike light through the open doorway (reduced deep behind side walls)
+          float directOpen = smoothstep(3.3, -1.6, vPos.z);
+          float ndl = max(dot(N, L), 0.0);
+          float dSpec = ggxSpec(N, V, L, rough);
+          col += (diffuseCol * ndl * 1.45 + fresnel * dSpec * (1.6 + 1.8 * wetGloss)) * flashCol * flashPower * (0.25 + 0.75 * directOpen);
+
+          // 2. Upward water-reflection bounce flash! Illuminates the ENTIRE underside of the corrugated metal roof & rafters!
+          vec3 Lbounce = normalize(vec3(L.x * 0.65, -0.68, min(-0.55, L.z)));
+          float ndb = max(dot(N, Lbounce), 0.0);
+          float bSpec = ggxSpec(N, V, Lbounce, max(rough, 0.16));
+          float roofBoost = (mat == 1) ? 1.85 : 1.05;
+          col += (diffuseCol * ndb * 1.25 + fresnel * bSpec * (1.4 + 0.9 * metallic)) * flashCol * flashPower * roofBoost * (0.35 + 0.65 * directOpen);
+        }
+      }
+
+      outColor = vec4(col, 1.0);
+    }
+  `);
+
+  // ---- 6. EAVE WATER BEADS & UNEVEN POURING STREAMS SHADER ----
+  const eaveProg = createProgram(`#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec2 aUv;      // x = across ribbon (-1..1), y = down stream (0..1)
+    layout(location=2) in float aAlpha;
+    uniform mat4 uViewProj;
+    out vec3 vPos;
+    out vec2 vUv;
+    out float vAlpha;
+    void main() {
+      vPos = aPos;
+      vUv = aUv;
+      vAlpha = aAlpha;
+      gl_Position = uViewProj * vec4(aPos, 1.0);
+    }
+  `, `#version 300 es
+    precision highp float;
+    in vec3 vPos;
+    in vec2 vUv;
+    in float vAlpha;
+    ${GLSL_COMMON_WEATHER}
+    out vec4 outColor;
+    void main() {
+      float edge = 1.0 - abs(vUv.x);
+      // Thin glassy water filament with specular edge highlight + Rayleigh droplet breakup down the fall!
+      float core = smoothstep(0.05, 0.72, edge);
+      float dropWave = sin(vUv.y * 28.0 - uTime * 34.0 + vPos.x * 31.0);
+      // Solid cohesive thread near the eave lip, breaking into shimmering elongated beads lower down!
+      float breakup = mix(0.85, smoothstep(-0.35, 0.65, dropWave), smoothstep(0.18, 0.82, vUv.y));
+      float glint = pow(max(edge, 1e-4), 2.2) * (0.45 + 0.55 * clamp(dropWave, 0.0, 1.0));
+
+      vec3 col = vec3(0.32, 0.39, 0.46) * (0.45 + 0.95 * glint);
+      for (int i = 0; i < 4; i++) {
+        float inten = uFlashPos[i].w;
+        if (inten > 0.001) {
+          col += vec3(1.10, 1.45, 2.05) * inten * (0.55 + 1.35 * glint);
+        }
+      }
+      float a = core * breakup * vAlpha;
+      if (a < 0.012) discard;
+      outColor = vec4(col, min(a, 0.55));
+    }
+  `);
+
+  // ---- 7. 3D FALLING RAIN STREAKS SHADER ----
+  const rainProg = createProgram(`#version 300 es
+    precision highp float;
+    layout(location=0) in vec2 aQuad;
+    layout(location=1) in vec2 aUv;
+    layout(location=2) in vec4 aSeed;
+
+    uniform mat4 uViewProj;
+    uniform vec3 uCamRight;
+    uniform float uLocalRain;
+    uniform vec2 uWindVec;
+    ${GLSL_COMMON_WEATHER}
+
+    out vec2 vUv;
+    out float vAlpha;
+    out vec3 vPos;
+
+    void main() {
+      vUv = aUv;
+      // Only activate drops proportionally to local rain intensity
+      if (aSeed.w > (0.72 + uLocalRain * 0.58) || uLocalRain < 0.015) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        vAlpha = 0.0;
+        vPos = vec3(0.0);
+        return;
+      }
+
+      // Looping 3D box in front of & around the boathouse (x in [-16, 16], z in [-34, 6], y in [-0.2, 13.5])
+      float fallSpeed = 13.5 + 5.5 * aSeed.w;
+      float tFall = fract(aSeed.y - uTime * (fallSpeed / 14.0));
+      float y = -0.2 + tFall * 14.0;
+      float slantX = uWindVec.x * (14.0 - y) * 0.24;
+      float slantZ = uWindVec.y * (14.0 - y) * 0.24;
+      float x = -16.0 + fract(aSeed.x + slantX / 32.0) * 32.0;
+      float z = -34.0 + fract(aSeed.z + slantZ / 40.0) * 40.0;
+
+      // STRICT SHELTER EXCLUSION: no raindrops inside/under the corrugated metal roof!
+      if (abs(x) < 2.66 && z > -2.56 && z < 3.45 && y < 4.05) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        vAlpha = 0.0;
+        vPos = vec3(0.0);
+        return;
+      }
+
+      vec3 fallDir = normalize(vec3(uWindVec.x * 0.34, -1.0, uWindVec.y * 0.34));
+      float streakLen = 0.28 + 0.24 * aSeed.w;
+      float streakW = 0.0075 + 0.004 * smoothstep(2.0, 24.0, length(vec3(x,y,z) - uCamPos));
+      vec3 baseP = vec3(x, y, z);
+      vec3 worldP = baseP + uCamRight * (aQuad.x * streakW) + fallDir * (aQuad.y * streakLen);
+      vPos = worldP;
+      float dist = length(worldP - uCamPos);
+      vAlpha = smoothstep(0.9, 2.6, dist) * (1.0 - smoothstep(18.0, 34.0, dist)) * smoothstep(0.015, 0.32, uLocalRain) * 0.34;
+      gl_Position = uViewProj * vec4(worldP, 1.0);
+    }
+  `, `#version 300 es
+    precision highp float;
+    in vec2 vUv;
+    in float vAlpha;
+    in vec3 vPos;
+    ${GLSL_COMMON_WEATHER}
+    out vec4 outColor;
+    void main() {
+      float across = 1.0 - abs(vUv.x * 2.0 - 1.0);
+      float along = sin(vUv.y * 3.14159265);
+      float mask = across * along;
+      vec3 col = vec3(0.48, 0.56, 0.64);
+      float flashBoost = 0.0;
+      for (int i = 0; i < 4; i++) {
+        float inten = uFlashPos[i].w;
+        if (inten > 0.001) {
+          float dL = length(uFlashPos[i].xyz - vPos);
+          flashBoost += inten * (0.9 + 1.8 / (1.0 + dL * 0.004));
+        }
+      }
+      col += vec3(0.75, 0.92, 1.25) * flashBoost;
+      float a = mask * vAlpha * (1.0 + flashBoost * 1.15);
+      if (a < 0.005) discard;
+      outColor = vec4(col, min(a, 0.9));
+    }
+  `);
+
+  // ---- 8. LIGHTNING BOLT PLASMA RIBBON SHADER (ADDITIVE HDR) ----
+  const boltProg = createProgram(`#version 300 es
+    precision highp float;
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aDir;     // segment direction
+    layout(location=2) in vec4 aParams;  // x = side (-1..1), y = baseWidth, z = brightness, w = branchLevel (0=trunk, 1,2=branch)
+    uniform mat4 uViewProj;
+    uniform vec3 uCamPos;
+    uniform float uIntensity;
+    uniform float uBranchIntensity;
+
+    out float vSide;
+    out float vBright;
+
+    void main() {
+      vec3 toCam = normalize(uCamPos - aPos);
+      vec3 right = normalize(cross(aDir, toCam) + vec3(1e-5));
+      float dist = length(uCamPos - aPos);
+      // Angular-aware optical bloom width so distant 1,029 m bolts stay razor-sharp & luminous!
+      float minAngW = dist * (aParams.w < 0.5 ? 0.0028 : 0.0017);
+      float width = max(aParams.y, minAngW);
+      vec3 p = aPos + right * (aParams.x * width);
+      vSide = aParams.x;
+      float lvlMul = (aParams.w < 0.5) ? uIntensity : uBranchIntensity;
+      vBright = aParams.z * lvlMul;
+      gl_Position = uViewProj * vec4(p, 1.0);
+    }
+  `, `#version 300 es
+    precision highp float;
+    in float vSide;
+    in float vBright;
+    out vec4 outColor;
+    void main() {
+      float u = abs(vSide);
+      float core = exp(-u * u * 22.0);
+      float corona = exp(-u * u * 3.4);
+      vec3 col = (vec3(2.8, 2.9, 3.2) * core + vec3(0.45, 0.72, 1.35) * corona) * vBright;
+      outColor = vec4(col, 1.0);
+    }
+  `);
+
+  // ---- 9. IMPACT & CLOUD FLARE BILLBOARD SHADER (ADDITIVE HDR) ----
+  const flareProg = createProgram(`#version 300 es
+    precision highp float;
+    const vec2 Q[6] = vec2[](
+      vec2(-1,-1), vec2(1,-1), vec2(1,1),
+      vec2(-1,-1), vec2(1,1), vec2(-1,1)
+    );
+    uniform mat4 uViewProj;
+    uniform vec3 uCenter;
+    uniform vec3 uCamRight;
+    uniform vec3 uCamUp;
+    uniform float uRadius;
+    out vec2 vLocal;
+    void main() {
+      vec2 q = Q[gl_VertexID];
+      vLocal = q;
+      vec3 p = uCenter + (uCamRight * q.x + uCamUp * q.y) * uRadius;
+      gl_Position = uViewProj * vec4(p, 1.0);
+    }
+  `, `#version 300 es
+    precision highp float;
+    in vec2 vLocal;
+    uniform vec3 uColor;
+    uniform float uIntensity;
+    out vec4 outColor;
+    void main() {
+      float r2 = dot(vLocal, vLocal);
+      if (r2 > 1.0) discard;
+      float g = exp(-r2 * 5.2) * (1.0 - r2);
+      outColor = vec4(uColor * g * uIntensity, 1.0);
+    }
+  `);
+
+  // ---- 10. HDR BLOOM & ACES FILMIC POST-PROCESS SHADERS ----
+  const fsTriVS = `#version 300 es
+    precision highp float;
+    const vec2 P[3] = vec2[](vec2(-1,-1), vec2(3,-1), vec2(-1,3));
+    out vec2 vUv;
+    void main() {
+      vec2 p = P[gl_VertexID];
+      vUv = p * 0.5 + 0.5;
+      gl_Position = vec4(p, 0.0, 1.0);
+    }
+  `;
+
+  const bloomThresholdProg = createProgram(fsTriVS, `#version 300 es
+    precision highp float;
+    in vec2 vUv;
+    uniform sampler2D uSceneTex;
+    out vec4 outColor;
+    void main() {
+      vec3 c = texture(uSceneTex, vUv).rgb;
+      if (any(isnan(c)) || any(isinf(c))) c = vec3(0.0);
+      c = clamp(c, vec3(0.0), vec3(24.0));
+      float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      float soft = smoothstep(1.05, 1.95, lum);
+      outColor = vec4(c * soft, 1.0);
+    }
+  `);
+
+  const bloomBlurProg = createProgram(fsTriVS, `#version 300 es
+    precision highp float;
+    in vec2 vUv;
+    uniform sampler2D uTex;
+    uniform vec2 uDir;
+    out vec4 outColor;
+    void main() {
+      const float W[5] = float[](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
+      vec3 res = texture(uTex, vUv).rgb * W[0];
+      for (int i = 1; i < 5; i++) {
+        vec2 off = uDir * float(i) * 1.45;
+        res += texture(uTex, vUv + off).rgb * W[i];
+        res += texture(uTex, vUv - off).rgb * W[i];
+      }
+      outColor = vec4(res, 1.0);
+    }
+  `);
+
+  const compositeProg = createProgram(fsTriVS, `#version 300 es
+    precision highp float;
+    in vec2 vUv;
+    uniform sampler2D uSceneTex;
+    uniform sampler2D uBloomTex;
+    uniform float uTime;
+    out vec4 outColor;
+
+    vec3 acesFilm(vec3 x) {
+      const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
+      return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    }
+    void main() {
+      vec3 s = texture(uSceneTex, vUv).rgb;
+      vec3 b = texture(uBloomTex, vUv).rgb;
+      if (any(isnan(s)) || any(isinf(s))) s = vec3(0.0);
+      if (any(isnan(b)) || any(isinf(b))) b = vec3(0.0);
+      vec3 hdr = max(s, vec3(0.0)) + max(b, vec3(0.0)) * 0.48;
+      // Subtle cool-evening exposure & ACES Filmic tone mapping
+      hdr *= 1.12;
+      vec3 col = acesFilm(hdr);
+      // Gentle natural shelter vignette
+      vec2 vc = vUv * 2.0 - 1.0;
+      float vig = 1.0 - dot(vc, vc) * 0.14;
+      col *= clamp(vig, 0.72, 1.0);
+      // sRGB gamma
+      col = pow(max(col, vec3(1e-5)), vec3(1.0 / 2.2));
+      // Subtle blue-noise-like micro-dither to prevent dusk gradient banding
+      float dither = fract(sin(dot(gl_FragCoord.xy + fract(uTime), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      col += dither / 255.0;
+      outColor = vec4(col, 1.0);
+    }
+  `);
+
+  // =========================================================================
+  // 6. HDR FRAMEBUFFERS
+  // =========================================================================
+  const fboState = { w: 0, h: 0, bw: 0, bh: 0, sceneFbo: null, sceneTex: null, depthRb: null, bloomFboA: null, bloomTexA: null, bloomFboB: null, bloomTexB: null };
+
+  function makeFboTex(w, h, hdr) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    const internal = hdr ? gl.RGBA16F : gl.RGBA8;
+    const type = hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+    gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, gl.RGBA, type, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  function resizeFramebuffers(w, h) {
+    if (fboState.w === w && fboState.h === h) return;
+    fboState.w = w; fboState.h = h;
+    fboState.bw = Math.max(1, Math.floor(w / 4));
+    fboState.bh = Math.max(1, Math.floor(h / 4));
+
+    const cleanup = (o) => {
+      if (o.sceneFbo) gl.deleteFramebuffer(o.sceneFbo);
+      if (o.sceneTex) gl.deleteTexture(o.sceneTex);
+      if (o.depthRb) gl.deleteRenderbuffer(o.depthRb);
+      if (o.bloomFboA) gl.deleteFramebuffer(o.bloomFboA);
+      if (o.bloomTexA) gl.deleteTexture(o.bloomTexA);
+      if (o.bloomFboB) gl.deleteFramebuffer(o.bloomFboB);
+      if (o.bloomTexB) gl.deleteTexture(o.bloomTexB);
+    };
+    cleanup(fboState);
+
+    fboState.sceneTex = makeFboTex(w, h, useHDR);
+    fboState.depthRb = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, fboState.depthRb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, w, h);
+    fboState.sceneFbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboState.sceneFbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fboState.sceneTex, 0);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, fboState.depthRb);
+
+    fboState.bloomTexA = makeFboTex(fboState.bw, fboState.bh, useHDR);
+    fboState.bloomFboA = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboState.bloomFboA);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fboState.bloomTexA, 0);
+
+    fboState.bloomTexB = makeFboTex(fboState.bw, fboState.bh, useHDR);
+    fboState.bloomFboB = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboState.bloomFboB);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, fboState.bloomTexB, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  // =========================================================================
+  // 7. PROCEDURAL LIGHTNING BOLT GENERATOR
+  // =========================================================================
+  function generateLightningBolt(endPos, seed) {
+    const rng = createRng(seed);
+    const dist = Math.hypot(endPos[0] - CAM_POS[0], endPos[1] - CAM_POS[1], endPos[2] - CAM_POS[2]);
+    // Cloud base attachment ~330..490 m above impact point with realistic horizontal lean
+    const cloudH = 340.0 + rng() * 145.0;
+    const leanX = (rng() - 0.5) * 145.0;
+    const leanZ = (rng() - 0.5) * 95.0;
+    const startPos = new Float32Array([endPos[0] + leanX, endPos[1] + cloudH, endPos[2] + leanZ]);
+
+    const segments = []; // { a:[x,y,z], b:[x,y,z], width, bright, level }
+
+    function displaceChain(pA, pB, depth, spread, widthStart, widthEnd, bright, level) {
+      let pts = [pA, pB];
+      let disp = spread;
+      for (let d = 0; d < depth; d++) {
+        const next = [pts[0]];
+        for (let i = 0; i < pts.length - 1; i++) {
+          const a = pts[i], b = pts[i + 1];
+          const mx = 0.5 * (a[0] + b[0]) + (rng() - 0.5) * disp;
+          const my = 0.5 * (a[1] + b[1]) + (rng() - 0.5) * disp * 0.22;
+          const mz = 0.5 * (a[2] + b[2]) + (rng() - 0.5) * disp;
+          next.push([mx, my, mz], b);
+        }
+        pts = next;
+        disp *= 0.54;
+      }
+      for (let i = 0; i < pts.length - 1; i++) {
+        const t = i / (pts.length - 1);
+        segments.push({
+          a: pts[i],
+          b: pts[i + 1],
+          width: lerp(widthStart, widthEnd, t),
+          bright: bright * (0.86 + 0.28 * rng()),
+          level
+        });
+      }
+      return pts;
+    }
+
+    // Main return-stroke channel from cloud base down to exact 3D strike point!
+    const trunkPts = displaceChain(
+      [startPos[0], startPos[1], startPos[2]],
+      [endPos[0], endPos[1], endPos[2]],
+      6, cloudH * 0.27, 1.55, 0.95, 1.0, 0
+    );
+
+    // 6-9 downward branching forks off the upper & mid trunk
+    const numBranches = 6 + Math.floor(rng() * 4);
+    for (let b = 0; b < numBranches; b++) {
+      const idx = 5 + Math.floor(rng() * (trunkPts.length - 18));
+      const root = trunkPts[idx];
+      const fracDown = idx / trunkPts.length;
+      const bLen = (0.28 + 0.34 * rng()) * cloudH * (1.0 - fracDown * 0.55);
+      const bAng = rng() * Math.PI * 2.0;
+      const horiz = bLen * (0.42 + 0.48 * rng());
+      const tip = [
+        root[0] + Math.cos(bAng) * horiz,
+        Math.max(endPos[1] + 8.0, root[1] - bLen * (0.65 + 0.30 * rng())),
+        root[2] + Math.sin(bAng) * horiz
+      ];
+      const bPts = displaceChain(root, tip, 4, bLen * 0.28, 0.68, 0.14, 0.62, 1);
+
+      // Secondary sub-twig forks
+      if (rng() < 0.72) {
+        const sIdx = 2 + Math.floor(rng() * Math.max(1, bPts.length - 6));
+        const sRoot = bPts[sIdx];
+        const sLen = bLen * (0.35 + 0.25 * rng());
+        const sAng = bAng + (rng() - 0.5) * 1.6;
+        const sTip = [
+          sRoot[0] + Math.cos(sAng) * sLen * 0.75,
+          Math.max(endPos[1] + 5.0, sRoot[1] - sLen * 0.68),
+          sRoot[2] + Math.sin(sAng) * sLen * 0.75
+        ];
+        displaceChain(sRoot, sTip, 3, sLen * 0.26, 0.34, 0.08, 0.38, 2);
+      }
+    }
+
+    // Build GPU vertex/index buffer for this bolt's plasma ribbons
+    // Vertex layout: pos(3), dir(3), params(4) = 10 floats
+    const vCount = segments.length * 4;
+    const iCount = segments.length * 6;
+    const verts = new Float32Array(vCount * 10);
+    const indices = new Uint16Array(iCount);
+    let vp = 0, ip = 0;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1], dz = seg.b[2] - seg.a[2];
+      const dl = Math.hypot(dx, dy, dz) || 1;
+      const nx = dx / dl, ny = dy / dl, nz = dz / dl;
+      const baseV = i * 4;
+      // 4 corners: (a, -1), (a, +1), (b, +1), (b, -1)
+      const push = (pt, side) => {
+        verts[vp++] = pt[0]; verts[vp++] = pt[1]; verts[vp++] = pt[2];
+        verts[vp++] = nx;    verts[vp++] = ny;    verts[vp++] = nz;
+        verts[vp++] = side;  verts[vp++] = seg.width; verts[vp++] = seg.bright; verts[vp++] = seg.level;
+      };
+      push(seg.a, -1); push(seg.a, 1); push(seg.b, 1); push(seg.b, -1);
+      indices[ip++] = baseV; indices[ip++] = baseV + 1; indices[ip++] = baseV + 2;
+      indices[ip++] = baseV; indices[ip++] = baseV + 2; indices[ip++] = baseV + 3;
+    }
+
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 40, 0);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 40, 12);
+    gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 24);
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+
+    // 6 representative control points along trunk for water broken-reflection shader!
+    const samplePts = new Float32Array(18);
+    for (let k = 0; k < 6; k++) {
+      const idx = Math.min(trunkPts.length - 1, Math.round((k / 5) * (trunkPts.length - 1)));
+      samplePts[k * 3]     = trunkPts[idx][0];
+      samplePts[k * 3 + 1] = trunkPts[idx][1];
+      samplePts[k * 3 + 2] = trunkPts[idx][2];
+    }
+
+    // Multi-stroke realistic flicker peaks (primary stroke at t=0, dart re-strike ~0.085s, optional 3rd ~0.165s)
+    const restrike1 = 0.072 + rng() * 0.032;
+    const restrike2 = 0.145 + rng() * 0.048;
+    const hasThird = rng() > 0.35;
+
+    return {
+      vao, vbo, ibo, idxCount: iCount,
+      startPos, endPos: new Float32Array(endPos),
+      segments, samplePts, dist,
+      restrike1, restrike2, hasThird,
+      dispose() {
+        gl.deleteVertexArray(vao);
+        gl.deleteBuffer(vbo);
+        gl.deleteBuffer(ibo);
+      }
+    };
+  }
+
+  function evalBoltFlicker(bolt, age) {
+    if (age < 0.0 || age > 0.42) return { trunk: 0.0, branch: 0.0, flash: 0.0 };
+    // Crisp instantaneous primary return stroke at age=0 (so flash onset aligns tightly with audio clock!)
+    const s1 = Math.exp(-age * 24.0) * (1.0 - Math.exp(-age * 600.0 + 1.8));
+    const d1 = age - bolt.restrike1;
+    const s2 = d1 >= 0 ? 0.72 * Math.exp(-d1 * 28.0) : 0.0;
+    const d2 = age - bolt.restrike2;
+    const s3 = (bolt.hasThird && d2 >= 0) ? 0.40 * Math.exp(-d2 * 26.0) : 0.0;
+    const trunk = clamp(s1 + s2 + s3, 0.0, 1.35);
+    // Branches light brightest on the primary stroke and fade faster
+    const branch = clamp(s1 * 1.05 + s2 * 0.35, 0.0, 1.2);
+    const flash = clamp(s1 * 1.15 + s2 * 0.68 + s3 * 0.34, 0.0, 1.45);
+    return { trunk, branch, flash };
+  }
+
+  // =========================================================================
+  // 8. PROCEDURAL WEB AUDIO ENGINE (100% SYNTHESIZED, ZERO SAMPLES)
+  // =========================================================================
+  class SoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.ready = false;
+      this.master = null;
+      this.comp = null;
+      this.valleyReverb = null;
+      this.noiseBuf = null;
+      this.pinkBuf = null;
+      this.brownBuf = null;
+      this.rainMetalBuf = null;
+
+      // Continuous weather beds
+      this.lapGain = null;
+      this.windLowGain = null;
+      this.windWhistleGain = null;
+      this.windWhistleFilter = null;
+      this.windRushGain = null;
+      this.roofRainGain = null;
+      this.lakeRainGain = null;
+      this.eavePourGain = null;
+
+      // Active thunder sources & onset analysers
+      this.activeNodes = new Set();
+      this.analyserTmp = new Float32Array(4096);
+      this.nextTickAccum = 0;
+      this.nextDripAccum = 0;
+      this.audioRng = createRng(STORM_SEED ^ 0xA55A19);
+    }
+
+    init() {
+      if (this.ready) {
+        if (this.ctx.state === 'suspended') this.ctx.resume();
+        return;
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this.ctx = new AC();
+      const sr = this.ctx.sampleRate;
+
+      // Master dynamics protection so loud overlapping thunder never clips
+      this.comp = this.ctx.createDynamicsCompressor();
+      this.comp.threshold.value = -5.5;
+      this.comp.knee.value = 14.0;
+      this.comp.ratio.value = 4.5;
+      this.comp.attack.value = 0.002;
+      this.comp.release.value = 0.22;
+
+      this.master = this.ctx.createGain();
+      this.master.gain.value = 0.92;
+      this.master.connect(this.comp);
+      this.comp.connect(this.ctx.destination);
+
+      // Generate procedural noise beds & mountain-valley reverb impulse response
+      this._buildNoiseBuffers(sr);
+      this._buildValleyReverb(sr);
+      this._startAmbientBeds();
+      this.ready = true;
+    }
+
+    reset(seed) {
+      this.audioRng = createRng(seed ^ 0xA55A19);
+      this.nextTickAccum = 0;
+      this.nextDripAccum = 0;
+      // Cleanly cancel any pending/playing thunder sources on replay
+      for (const item of this.activeNodes) {
+        try { item.src.stop(); } catch (_) {}
+        try { item.src.disconnect(); } catch (_) {}
+        try { item.out.disconnect(); } catch (_) {}
+      }
+      this.activeNodes.clear();
+      if (this.ready) {
+        const now = this.ctx.currentTime;
+        this.windLowGain.gain.setTargetAtTime(0.001, now, 0.05);
+        this.windWhistleGain.gain.setTargetAtTime(0.0001, now, 0.05);
+        this.windRushGain.gain.setTargetAtTime(0.004, now, 0.05);
+        this.roofRainGain.gain.setTargetAtTime(0.0001, now, 0.05);
+        this.lakeRainGain.gain.setTargetAtTime(0.0001, now, 0.05);
+        this.eavePourGain.gain.setTargetAtTime(0.0001, now, 0.05);
+      }
+    }
+
+    _buildNoiseBuffers(sr) {
+      const rng = createRng(0x99887766);
+      const dur = 4.0;
+      const len = Math.floor(sr * dur);
+
+      // White, Pink, Brown, and Granular Rain-on-Tin Buffers
+      this.noiseBuf = this.ctx.createBuffer(2, len, sr);
+      this.pinkBuf = this.ctx.createBuffer(2, len, sr);
+      this.brownBuf = this.ctx.createBuffer(2, len, sr);
+      this.rainMetalBuf = this.ctx.createBuffer(2, len, sr);
+
+      for (let ch = 0; ch < 2; ch++) {
+        const w = this.noiseBuf.getChannelData(ch);
+        const p = this.pinkBuf.getChannelData(ch);
+        const b = this.brownBuf.getChannelData(ch);
+        const m = this.rainMetalBuf.getChannelData(ch);
+
+        let b0=0, b1=0, b2=0, b3=0, b4=0, b5=0, b6=0;
+        let br = 0;
+        for (let i = 0; i < len; i++) {
+          const white = rng() * 2.0 - 1.0;
+          w[i] = white;
+          // Paul Kellet pink filter
+          b0 = 0.99886 * b0 + white * 0.0555179;
+          b1 = 0.99332 * b1 + white * 0.0750759;
+          b2 = 0.96900 * b2 + white * 0.1538520;
+          b3 = 0.86650 * b3 + white * 0.3104856;
+          b4 = 0.55000 * b4 + white * 0.5329522;
+          b5 = -0.7616 * b5 - white * 0.0168980;
+          p[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.11;
+          b6 = white * 0.115926;
+
+          br = (br + 0.02 * white) / 1.02;
+          b[i] = br * 3.5;
+          m[i] = white * 0.18;
+        }
+
+        // Sprinkle hundreds of tiny resonant metallic raindrop pings into the looping tin-roof bed
+        const numPings = 950;
+        for (let k = 0; k < numPings; k++) {
+          const start = Math.floor(rng() * len);
+          const f1 = 780 + rng() * 1950;
+          const f2 = f1 * (1.42 + rng() * 0.45);
+          const amp = 0.12 + rng() * 0.28;
+          const decay = 0.008 + rng() * 0.016;
+          const sLen = Math.floor(sr * decay * 4.5);
+          for (let j = 0; j < sLen; j++) {
+            const idx = (start + j) % len;
+            const t = j / sr;
+            const env = Math.exp(-t / decay);
+            m[idx] += (Math.sin(6.28318 * f1 * t) * 0.65 + Math.sin(6.28318 * f2 * t) * 0.35) * env * amp;
+          }
+        }
+        // Normalize metal bed gently
+        let mx = 0.01;
+        for (let i = 0; i < len; i++) mx = Math.max(mx, Math.abs(m[i]));
+        const inv = 0.72 / mx;
+        for (let i = 0; i < len; i++) m[i] *= inv;
+      }
+    }
+
+    _buildValleyReverb(sr) {
+      // Procedural stereo mountain-lake amphitheater impulse response (6.5 s rolling ridge echoes!)
+      const rng = createRng(0x31415926);
+      const dur = 6.5;
+      const len = Math.floor(sr * dur);
+      const ir = this.ctx.createBuffer(2, len, sr);
+      const L = ir.getChannelData(0);
+      const R = ir.getChannelData(1);
+
+      // Discrete ridge-to-ridge early canyon reflections (left spur, right headland, far wall, back hills)
+      const echoes = [
+        { t: 0.48, gL: 0.34, gR: 0.12, spread: 0.09 },
+        { t: 0.86, gL: 0.14, gR: 0.32, spread: 0.12 },
+        { t: 1.42, gL: 0.28, gR: 0.16, spread: 0.18 },
+        { t: 2.05, gL: 0.15, gR: 0.25, spread: 0.22 },
+        { t: 2.85, gL: 0.19, gR: 0.18, spread: 0.30 },
+        { t: 3.75, gL: 0.11, gR: 0.13, spread: 0.38 }
+      ];
+
+      let lpL = 0, lpR = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const tailEnv = Math.exp(-t * 0.72) * smoothstep(0.02, 0.22, t);
+        let sL = (rng() * 2 - 1) * tailEnv * 0.22;
+        let sR = (rng() * 2 - 1) * tailEnv * 0.22;
+        for (let e = 0; e < echoes.length; e++) {
+          const ec = echoes[e];
+          const dt = t - ec.t;
+          if (Math.abs(dt) < ec.spread * 2.5) {
+            const env = Math.exp(-(dt * dt) / (ec.spread * ec.spread));
+            sL += (rng() * 2 - 1) * env * ec.gL;
+            sR += (rng() * 2 - 1) * env * ec.gR;
+          }
+        }
+        // Progressive darkening of canyon echoes with time (air & pine forest high-freq absorption!)
+        const cut = lerp(0.18, 0.028, clamp(t / dur, 0.0, 1.0));
+        lpL += (sL - lpL) * cut;
+        lpR += (sR - lpR) * cut;
+        L[i] = lpL * 1.65;
+        R[i] = lpR * 1.65;
+      }
+
+      this.valleyReverb = this.ctx.createConvolver();
+      this.valleyReverb.buffer = ir;
+      const revGain = this.ctx.createGain();
+      revGain.gain.value = 0.62;
+      this.valleyReverb.connect(revGain);
+      revGain.connect(this.master);
+    }
+
+    _makeLoop(buf) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+      src.start();
+      return src;
+    }
+
+    _startAmbientBeds() {
+      // 1. Calm Lake Water Lapping
+      const lapSrc = this._makeLoop(this.pinkBuf);
+      const lapBP = this.ctx.createBiquadFilter();
+      lapBP.type = 'bandpass'; lapBP.frequency.value = 260; lapBP.Q.value = 1.1;
+      const lapLP = this.ctx.createBiquadFilter();
+      lapLP.type = 'lowpass'; lapLP.frequency.value = 780;
+      this.lapGain = this.ctx.createGain();
+      this.lapGain.gain.value = 0.055;
+      lapSrc.connect(lapBP); lapBP.connect(lapLP); lapLP.connect(this.lapGain);
+      this.lapGain.connect(this.master);
+
+      // 2. Local Wind Layers (silent until gust physically reaches the boathouse!)
+      // 2a. Low boathouse pressure rumble
+      const wLowSrc = this._makeLoop(this.brownBuf);
+      const wLowLP = this.ctx.createBiquadFilter();
+      wLowLP.type = 'lowpass'; wLowLP.frequency.value = 130;
+      this.windLowGain = this.ctx.createGain();
+      this.windLowGain.gain.value = 0.001;
+      wLowSrc.connect(wLowLP); wLowLP.connect(this.windLowGain);
+      this.windLowGain.connect(this.master);
+
+      // 2b. Corrugated eave & doorway wind whistle
+      const wWhisSrc = this._makeLoop(this.pinkBuf);
+      this.windWhistleFilter = this.ctx.createBiquadFilter();
+      this.windWhistleFilter.type = 'bandpass';
+      this.windWhistleFilter.frequency.value = 460;
+      this.windWhistleFilter.Q.value = 5.2;
+      this.windWhistleGain = this.ctx.createGain();
+      this.windWhistleGain.gain.value = 0.0001;
+      wWhisSrc.connect(this.windWhistleFilter);
+      this.windWhistleFilter.connect(this.windWhistleGain);
+      this.windWhistleGain.connect(this.master);
+
+      // 2c. Pine trees & open air wind rush
+      const wRushSrc = this._makeLoop(this.pinkBuf);
+      const wRushBP = this.ctx.createBiquadFilter();
+      wRushBP.type = 'bandpass'; wRushBP.frequency.value = 920; wRushBP.Q.value = 0.7;
+      this.windRushGain = this.ctx.createGain();
+      this.windRushGain.gain.value = 0.005;
+      wRushSrc.connect(wRushBP); wRushBP.connect(this.windRushGain);
+      this.windRushGain.connect(this.master);
+
+      // 3. Steady Rain on Corrugated Metal Roof Bed
+      const rMetalSrc = this._makeLoop(this.rainMetalBuf);
+      const rMetalHP = this.ctx.createBiquadFilter();
+      rMetalHP.type = 'highpass'; rMetalHP.frequency.value = 340;
+      const rMetalPeak = this.ctx.createBiquadFilter();
+      rMetalPeak.type = 'peaking'; rMetalPeak.frequency.value = 1450; rMetalPeak.Q.value = 1.4; rMetalPeak.gain.value = 5.5;
+      this.roofRainGain = this.ctx.createGain();
+      this.roofRainGain.gain.value = 0.0001;
+      rMetalSrc.connect(rMetalHP); rMetalHP.connect(rMetalPeak); rMetalPeak.connect(this.roofRainGain);
+      this.roofRainGain.connect(this.master);
+
+      // 4. Lake Rain Surface Hiss
+      const rLakeSrc = this._makeLoop(this.noiseBuf);
+      const rLakeBP = this.ctx.createBiquadFilter();
+      rLakeBP.type = 'bandpass'; rLakeBP.frequency.value = 3400; rLakeBP.Q.value = 0.65;
+      this.lakeRainGain = this.ctx.createGain();
+      this.lakeRainGain.gain.value = 0.0001;
+      rLakeSrc.connect(rLakeBP); rLakeBP.connect(this.lakeRainGain);
+      this.lakeRainGain.connect(this.master);
+
+      // 5. Eave Runoff Pouring Stream Bed
+      const eaveSrc = this._makeLoop(this.noiseBuf);
+      const eaveBP = this.ctx.createBiquadFilter();
+      eaveBP.type = 'bandpass'; eaveBP.frequency.value = 1650; eaveBP.Q.value = 1.35;
+      this.eavePourGain = this.ctx.createGain();
+      this.eavePourGain.gain.value = 0.0001;
+      eaveSrc.connect(eaveBP); eaveBP.connect(this.eavePourGain);
+      this.eavePourGain.connect(this.master);
+    }
+
+    // Discrete wooden hull water slap (synced to boat physics + panned to rowboat direction!)
+    triggerHullSlap(intensity, pan) {
+      if (!this.ready || intensity < 0.05) return;
+      const now = this.ctx.currentTime;
+      const rng = this.audioRng;
+
+      // 1. Hollow wooden boat hull cavity thump (105..175 Hz quick downward pitch bend)
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      const f0 = 128 + rng() * 48;
+      osc.frequency.setValueAtTime(f0, now);
+      osc.frequency.exponentialRampToValueAtTime(f0 * 0.56, now + 0.095);
+      const oGain = this.ctx.createGain();
+      oGain.gain.setValueAtTime(0.0001, now);
+      oGain.gain.linearRampToValueAtTime(0.095 * intensity, now + 0.007);
+      oGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
+
+      // 2. Wet splash burst against lapstrake planks
+      const nSrc = this.ctx.createBufferSource();
+      nSrc.buffer = this.pinkBuf;
+      const offset = rng() * 3.0;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(620 + rng() * 520, now);
+      bp.Q.value = 1.6;
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.0001, now);
+      nGain.gain.linearRampToValueAtTime(0.11 * intensity, now + 0.012);
+      nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.19 + rng() * 0.08);
+
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = clamp(pan, -0.9, 0.9);
+
+      osc.connect(oGain); oGain.connect(panner);
+      nSrc.connect(bp); bp.connect(nGain); nGain.connect(panner);
+      panner.connect(this.master);
+
+      osc.start(now); osc.stop(now + 0.16);
+      nSrc.start(now, offset, 0.30);
+    }
+
+    // Procedural timber dock / hemp rope creak (stick-slip wood friction pulses!)
+    triggerWoodCreak(intensity, pan, isTautRope = false) {
+      if (!this.ready || intensity < 0.04) return;
+      const now = this.ctx.currentTime;
+      const rng = this.audioRng;
+      const dur = isTautRope ? (0.42 + rng() * 0.35) : (0.28 + rng() * 0.30);
+
+      // Stick-slip impulse oscillator -> resonant wood body bandpass filter
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      const baseFreq = isTautRope ? (62 + rng() * 38) : (34 + rng() * 26);
+      osc.frequency.setValueAtTime(baseFreq, now);
+      osc.frequency.linearRampToValueAtTime(baseFreq * (0.72 + rng() * 0.45), now + dur * 0.6);
+      osc.frequency.linearRampToValueAtTime(baseFreq * 0.52, now + dur);
+
+      const res1 = this.ctx.createBiquadFilter();
+      res1.type = 'bandpass';
+      res1.frequency.value = isTautRope ? (420 + rng() * 240) : (260 + rng() * 190);
+      res1.Q.value = 7.5;
+
+      const res2 = this.ctx.createBiquadFilter();
+      res2.type = 'bandpass';
+      res2.frequency.value = res1.frequency.value * 2.15;
+      res2.Q.value = 5.0;
+
+      const g = this.ctx.createGain();
+      const peak = (isTautRope ? 0.11 : 0.075) * clamp(intensity, 0.1, 1.3);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(peak, now + 0.05);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = clamp(pan, -0.9, 0.9);
+
+      osc.connect(res1); osc.connect(res2);
+      res1.connect(g); res2.connect(g);
+      g.connect(panner); panner.connect(this.master);
+
+      osc.start(now); osc.stop(now + dur + 0.03);
+    }
+
+    // Individual metallic raindrop tick on corrugated roof!
+    triggerRoofTick(strength) {
+      if (!this.ready) return;
+      const now = this.ctx.currentTime;
+      const rng = this.audioRng;
+      const f1 = 760 + rng() * 1850;
+      const f2 = f1 * (1.38 + rng() * 0.52);
+
+      const o1 = this.ctx.createOscillator();
+      const o2 = this.ctx.createOscillator();
+      o1.type = 'triangle'; o2.type = 'sine';
+      o1.frequency.value = f1; o2.frequency.value = f2;
+
+      const g = this.ctx.createGain();
+      const amp = (0.018 + rng() * 0.032) * strength;
+      g.gain.setValueAtTime(amp, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.022 + rng() * 0.025);
+
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = (rng() - 0.5) * 1.4;
+
+      o1.connect(g); o2.connect(g);
+      g.connect(panner); panner.connect(this.master);
+      o1.start(now); o2.start(now);
+      o1.stop(now + 0.055); o2.stop(now + 0.055);
+    }
+
+    // Minnaert water-bubble drip chirp off the eaves into puddles/water!
+    triggerEaveDrip(strength) {
+      if (!this.ready) return;
+      const now = this.ctx.currentTime;
+      const rng = this.audioRng;
+      const fStart = 680 + rng() * 980;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(fStart, now);
+      osc.frequency.exponentialRampToValueAtTime(fStart * (1.75 + rng() * 0.65), now + 0.036);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.026 * strength, now + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+
+      const panner = this.ctx.createStereoPanner();
+      panner.pan.value = (rng() - 0.5) * 1.25;
+
+      osc.connect(g); g.connect(panner); panner.connect(this.master);
+      osc.start(now); osc.stop(now + 0.052);
+    }
+
+    updateWeatherAudio(dt, localWind, localRain, eaveFlow, stormTime) {
+      if (!this.ready) return;
+      const now = this.ctx.currentTime;
+      const wNorm = smoothstep(0.05, 0.92, localWind);
+
+      // Water lapping intensifies subtly as chop builds
+      this.lapGain.gain.setTargetAtTime(0.045 + wNorm * 0.085, now, 0.15);
+
+      // Wind ONLY swells once localWind at the dock rises (you watched it cross the lake first!)
+      this.windLowGain.gain.setTargetAtTime(0.001 + wNorm * wNorm * 0.24, now, 0.18);
+      this.windWhistleGain.gain.setTargetAtTime(0.0001 + Math.pow(wNorm, 2.2) * 0.045, now, 0.22);
+      this.windWhistleFilter.frequency.setTargetAtTime(340 + wNorm * 420 + 85 * Math.sin(stormTime * 0.9), now, 0.2);
+      this.windRushGain.gain.setTargetAtTime(0.005 + wNorm * 0.13, now, 0.18);
+
+      // Individual metallic roof ticks are crystal-clear at rain onset, then blend into steady drumming roar
+      if (localRain > 0.012) {
+        const tickRate = lerp(3.5, 42.0, smoothstep(0.01, 0.45, localRain));
+        this.nextTickAccum += dt * tickRate;
+        let maxTicks = 4;
+        while (this.nextTickAccum >= 1.0 && maxTicks-- > 0) {
+          this.nextTickAccum -= (0.65 + this.audioRng() * 0.7);
+          const tickGain = lerp(1.15, 0.42, smoothstep(0.25, 0.85, localRain));
+          this.triggerRoofTick(tickGain);
+        }
+      }
+      const steadyRain = smoothstep(0.14, 0.95, localRain);
+      this.roofRainGain.gain.setTargetAtTime(0.0001 + steadyRain * 0.26, now, 0.25);
+      this.lakeRainGain.gain.setTargetAtTime(0.0001 + smoothstep(0.05, 0.90, localRain) * 0.085, now, 0.25);
+
+      // Eave drips & uneven pouring streams
+      this.eavePourGain.gain.setTargetAtTime(0.0001 + Math.pow(eaveFlow, 1.3) * 0.11, now, 0.25);
+      if (eaveFlow > 0.04) {
+        const dripRate = lerp(1.5, 16.0, eaveFlow);
+        this.nextDripAccum += dt * dripRate;
+        let maxD = 3;
+        while (this.nextDripAccum >= 1.0 && maxD-- > 0) {
+          this.nextDripAccum -= (0.55 + this.audioRng() * 0.9);
+          this.triggerEaveDrip(0.55 + 0.55 * eaveFlow);
+        }
+      }
+    }
+
+    // Fast (<2 ms) Physical Procedural Thunder Synthesizer!
+    // Integrates shockwave arrivals along ACTUAL 3D bolt segments + atmospheric absorption + mountain ridge echoes!
+    scheduleThunder(strike, initialPan) {
+      if (!this.ready) return null;
+      const ctx = this.ctx;
+      // 24 kHz covers 100% of natural thunder acoustics (Nyquist 12 kHz) with >2x faster zero-hitch synthesis!
+      const sr = 24000;
+      const dist = strike.dist;
+      const bolt = strike.bolt;
+      const rng = createRng(strike.seed ^ 0x55AA33);
+
+      const dur = clamp(6.4 + dist * 0.0012, 6.2, 8.6);
+      const len = Math.floor(sr * dur);
+      const buf = ctx.createBuffer(2, len, sr);
+      const L = buf.getChannelData(0);
+      const R = buf.getChannelData(1);
+
+      const nearness = clamp(1.0 / (1.0 + Math.pow(dist / 360.0, 0.85)), 0.18, 1.0);
+      const crackSharp = clamp(Math.exp(-dist / 780.0), 0.12, 1.0);
+
+      // Step 1: Crisp leading shockfront right at sample 0 (zero silent lead-in for sub-ms Web Audio onset!)
+      const initSamples = Math.floor(sr * (0.045 + 0.06 * (1.0 - crackSharp)));
+      for (let i = 0; i < initSamples; i++) {
+        const t = i / sr;
+        const rise = Math.min(1.0, (i + 1) / (sr * 0.0008));
+        const env = rise * Math.exp(-t * lerp(18.0, 44.0, crackSharp));
+        const nWave = Math.sin(t * 6.28318 * lerp(58.0, 145.0, crackSharp)) * 0.55;
+        const crackNoise = (rng() * 2.0 - 1.0) * (0.75 + 0.45 * crackSharp);
+        const s = (nWave + crackNoise) * env * 1.18;
+        L[i] += s * (0.95 + 0.1 * (rng() - 0.5));
+        R[i] += s * (0.95 + 0.1 * (rng() - 0.5));
+      }
+
+      // Step 2: Integrate acoustic N-waves along THIS bolt's real 3D segments!
+      const segs = bolt.segments;
+      const segStep = Math.max(1, Math.floor(segs.length / 72));
+      for (let k = 0; k < segs.length; k += segStep) {
+        const seg = segs[k];
+        const mx = 0.5 * (seg.a[0] + seg.b[0]);
+        const my = 0.5 * (seg.a[1] + seg.b[1]);
+        const mz = 0.5 * (seg.a[2] + seg.b[2]);
+        const dSeg = Math.hypot(mx - CAM_POS[0], my - CAM_POS[1], mz - CAM_POS[2]);
+        const relDelay = Math.max(0.0, (dSeg - dist) / SPEED_OF_SOUND);
+        const startIdx = Math.floor(relDelay * sr);
+        if (startIdx >= len - 48) continue;
+
+        const isTrunk = seg.level === 0;
+        const segAmp = (isTrunk ? 0.36 : 0.15) * (0.65 + 0.7 * rng());
+        const pulseDur = isTrunk ? (0.14 + rng() * 0.22) : (0.06 + rng() * 0.10);
+        const pLen = Math.min(len - startIdx, Math.floor(pulseDur * sr));
+        const fSub = 26.0 + rng() * 38.0;
+        const panBias = clamp((mx - strike.endPos[0]) / 260.0, -0.35, 0.35);
+        const gL = 1.0 - panBias * 0.5;
+        const gR = 1.0 + panBias * 0.5;
+
+        for (let j = 0; j < pLen; j++) {
+          const t = j / sr;
+          const env = Math.min(1.0, (j + 1) / (sr * 0.004)) * Math.exp(-t / (pulseDur * 0.36));
+          const sub = Math.sin(6.28318 * fSub * t) * 0.55;
+          const turb = (rng() * 2.0 - 1.0) * 0.78;
+          const v = (sub + turb) * env * segAmp;
+          L[startIdx + j] += v * gL;
+          R[startIdx + j] += v * gR;
+        }
+      }
+
+      // Step 3: Deep rolling body boom & air displacement rumble
+      let brownL = 0, brownR = 0;
+      const rollEnd = Math.min(len, Math.floor(sr * 5.6));
+      const pA = 1.8 + rng() * 2.1, pB = 3.6 + rng() * 2.8, phA = rng() * 6.28, phB = rng() * 6.28;
+      for (let i = 0; i < rollEnd; i++) {
+        const t = i / sr;
+        const env = smoothstep(0.01, 0.16, t) * Math.exp(-t * 0.58);
+        const surge = 0.58 + 0.42 * Math.sin(t * pA + phA) * Math.cos(t * pB + phB);
+        brownL = (brownL + 0.04 * (rng() * 2.0 - 1.0)) / 1.04;
+        brownR = (brownR + 0.04 * (rng() * 2.0 - 1.0)) / 1.04;
+        const rumbleSub = Math.sin(6.28318 * (31.0 + 9.0 * Math.sin(t * 1.4)) * t) * 0.22;
+        L[i] += (brownL * 2.7 + rumbleSub) * env * surge * 0.95;
+        R[i] += (brownR * 2.7 + rumbleSub) * env * surge * 0.95;
+      }
+
+      // Step 4: Frequency-dependent atmospheric absorption + single-pass peak normalize & soft clip
+      const baseCutHz = lerp(420.0, 5200.0, crackSharp);
+      const rcBase = 1.0 / (6.28318 * baseCutHz);
+      const dtS = 1.0 / sr;
+      let y1L = 0, y2L = 0, y1R = 0, y2R = 0;
+      let maxPeak = 0.001;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const tDark = 1.0 + t * 2.0;
+        const alpha = dtS / (rcBase * tDark + dtS);
+        y1L += (L[i] - y1L) * alpha;
+        y2L += (y1L - y2L) * Math.min(1.0, alpha * 1.65);
+        y1R += (R[i] - y1R) * alpha;
+        y2R += (y1R - y2R) * Math.min(1.0, alpha * 1.65);
+        const dryCrack = Math.exp(-t * 55.0) * crackSharp * 0.36;
+        const oL = y2L * (1.0 - dryCrack) + L[i] * dryCrack;
+        const oR = y2R * (1.0 - dryCrack) + R[i] * dryCrack;
+        L[i] = oL;
+        R[i] = oR;
+        const a = Math.max(Math.abs(oL), Math.abs(oR));
+        if (a > maxPeak) maxPeak = a;
+      }
+      const targetGain = (0.62 + 0.56 * nearness) / maxPeak;
+      for (let i = 0; i < len; i++) {
+        L[i] = Math.tanh(L[i] * targetGain * 1.15);
+        R[i] = Math.tanh(R[i] * targetGain * 1.15);
+      }
+
+      // Build Web Audio graph:
+      // Source -> Gain -> AnalyserNode (exact onset probe!) -> StereoPannerNode -> Master + Mountain Ridge Echoes!
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+
+      const gain = ctx.createGain();
+      gain.gain.value = clamp(0.66 + 0.62 * nearness, 0.42, 1.25);
+
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 4096;
+      analyser.smoothingTimeConstant = 0.0;
+
+      const panner = ctx.createStereoPanner();
+      panner.pan.value = clamp(initialPan, -0.94, 0.94);
+
+      const revSend = ctx.createGain();
+      revSend.gain.value = lerp(0.45, 0.92, clamp(dist / 1400.0, 0.0, 1.0));
+
+      src.connect(gain);
+      gain.connect(analyser);
+      analyser.connect(panner);
+      panner.connect(this.master);
+      panner.connect(revSend);
+      revSend.connect(this.valleyReverb);
+
+      // Capture exact Web Audio flash timestamp AFTER buffer creation right when the flash launches!
+      // Ensures sub-millisecond timing accuracy even for very close (<25 m) strikes!
+      const flashNow = ctx.currentTime;
+      strike.flashAudioTime = flashNow;
+      const scheduledStart = flashNow + strike.predictedDelay;
+      src.start(scheduledStart);
+
+      const entry = { src, out: panner, analyser, panner, scheduledStart };
+      this.activeNodes.add(entry);
+      src.onended = () => {
+        this.activeNodes.delete(entry);
+        try { src.disconnect(); gain.disconnect(); analyser.disconnect(); panner.disconnect(); revSend.disconnect(); } catch (_) {}
+      };
+      return entry;
+    }
+
+    // Genuine sample-accurate Web Audio clock onset measurement via per-strike AnalyserNode!
+    probeOnset(strike) {
+      if (!this.ready || !strike.audioHandle || strike.measuredDelay !== null) return;
+      const now = this.ctx.currentTime;
+      if (now < strike.audioHandle.scheduledStart - 0.04) return;
+      const an = strike.audioHandle.analyser;
+      const N = an.fftSize;
+      an.getFloatTimeDomainData(this.analyserTmp);
+      // Scan from oldest sample to newest for the exact audio onset crossing!
+      const thresh = 0.0008;
+      for (let i = 0; i < N; i++) {
+        if (Math.abs(this.analyserTmp[i]) > thresh) {
+          // Sample N corresponds to current render quantum end (ctx.currentTime)
+          const samplesAgo = N - i;
+          const onsetAudioTime = now - samplesAgo / this.ctx.sampleRate;
+          strike.measuredOnsetTime = onsetAudioTime;
+          strike.measuredDelay = Math.max(0.0, onsetAudioTime - strike.flashAudioTime);
+          return;
+        }
+      }
+    }
+  }
+
+  // =========================================================================
+  // 9. BOAT HYDRODYNAMIC + FRAYED ROPE VERLET PHYSICS
+  // =========================================================================
+  const ROPE_NODES = 26;
+  const ROPE_REST_LEN = 2.24;
+
+  const boat = {
+    x: 1.08, y: 0.02, z: -6.32,
+    vx: 0.0, vy: 0.0, vz: 0.0,
+    yaw: 2.48, pitch: 0.0, roll: 0.0,
+    vyaw: 0.0, vpitch: 0.0, vroll: 0.0,
+    slapEnergy: 0.0,
+    slapCooldown: 0.0,
+    creakCooldown: 0.0,
+    ropeTension: 0.0,
+    tautState: 0.0,
+    bowWorld: new Float32Array(3),
+    modelMat: Mat4.create(),
+    normalMat: new Float32Array(9)
+  };
+
+  const rope = {
+    pos: Array.from({ length: ROPE_NODES }, () => new Float32Array(3)),
+    prev: Array.from({ length: ROPE_NODES }, () => new Float32Array(3)),
+    // Deterministic fray wisp specs along the worn hemp rope
+    frays: []
+  };
+  {
+    const rng = createRng(STORM_SEED ^ 0xF4A7E1);
+    for (let i = 0; i < 42; i++) {
+      // Concentrate frays near cleat end, mid-chafe zone, and bow knot!
+      let t = rng();
+      if (i < 16) t = 0.04 + rng() * 0.22;
+      else if (i < 30) t = 0.38 + rng() * 0.28;
+      else t = 0.78 + rng() * 0.18;
+      rope.frays.push({
+        t,
+        ang: rng() * Math.PI * 2.0,
+        len: 0.032 + rng() * 0.058,
+        curl: (rng() - 0.5) * 0.8
+      });
+    }
+  }
+
+  function computeBoatBowWorld(b, bowLocal) {
+    Mat4.fromPosRot(b.modelMat, b.x, b.y, b.z, b.pitch, b.yaw, b.roll);
+    const m = b.modelMat;
+    b.bowWorld[0] = m[0] * bowLocal[0] + m[4] * bowLocal[1] + m[8]  * bowLocal[2] + m[12];
+    b.bowWorld[1] = m[1] * bowLocal[0] + m[5] * bowLocal[1] + m[9]  * bowLocal[2] + m[13];
+    b.bowWorld[2] = m[2] * bowLocal[0] + m[6] * bowLocal[1] + m[10] * bowLocal[2] + m[14];
+  }
+
+  function resetBoatAndRope(bowLocal) {
+    // Place boat cleanly in full 3/4 view floating beside the finger pier!
+    // Bow (local -Z) points toward the cast-iron cleat (-1.10, 0.56, -4.42) with yaw = 2.48 rad (~142 deg):
+    // bowWorld ~ (0.17, 0.46, -5.16) -> 1.48 m from cleat (< ROPE_REST_LEN 1.98 m -> lovely slack curved catenary!)
+    boat.x = 1.08; boat.y = 0.03; boat.z = -6.32;
+    boat.vx = 0.02; boat.vy = 0.0; boat.vz = -0.01;
+    boat.yaw = 2.52; boat.pitch = 0.0; boat.roll = 0.0;
+    boat.vyaw = 0.015; boat.vpitch = 0.0; boat.vroll = 0.0;
+    boat.slapEnergy = 0.0;
+    boat.slapCooldown = 0.4;
+    boat.creakCooldown = 1.0;
+    boat.ropeTension = 0.0;
+    boat.tautState = 0.0;
+    computeBoatBowWorld(boat, bowLocal);
+
+    for (let i = 0; i < ROPE_NODES; i++) {
+      const f = i / (ROPE_NODES - 1);
+      const sag = Math.sin(f * Math.PI) * 0.24;
+      const x = lerp(CLEAT_POS[0], boat.bowWorld[0], f);
+      const y = lerp(CLEAT_POS[1], boat.bowWorld[1], f) - sag;
+      const z = lerp(CLEAT_POS[2], boat.bowWorld[2], f);
+      rope.pos[i][0] = x; rope.pos[i][1] = y; rope.pos[i][2] = z;
+      rope.prev[i][0] = x; rope.prev[i][1] = y; rope.prev[i][2] = z;
+    }
+  }
+
+  function stepBoatAndRope(dt, t, bowLocal, sound, camRight) {
+    const subDt = Math.min(dt, 0.033);
+    const w = getWeatherAt(boat.x, boat.z, t);
+
+    // 1. Sample 4 hull buoyancy stations on the exact synchronized wave surface
+    const cy = Math.cos(boat.yaw), sy = Math.sin(boat.yaw);
+    const toWorldXZ = (lx, lz) => [boat.x + lx * cy + lz * sy, boat.z - lx * sy + lz * cy];
+
+    const [bowX, bowZ]     = toWorldXZ(0.0, -1.45);
+    const [sternX, sternZ] = toWorldXZ(0.0,  1.45);
+    const [portX, portZ]   = toWorldXZ(-0.55, 0.0);
+    const [stbdX, stbdZ]   = toWorldXZ( 0.55, 0.0);
+
+    const sBow   = getWaterSurface(bowX, bowZ, t);
+    const sStern = getWaterSurface(sternX, sternZ, t);
+    const sPort  = getWaterSurface(portX, portZ, t);
+    const sStbd  = getWaterSurface(stbdX, stbdZ, t);
+    const sMid   = getWaterSurface(boat.x, boat.z, t);
+
+    const targetY = 0.25 * (sBow.y + sStern.y + sPort.y + sStbd.y) + 0.015;
+    const targetPitch = Math.atan2(sBow.y - sStern.y, 2.90) * 0.88;
+    const targetRoll  = Math.atan2(sPort.y - sStbd.y, 1.10) * 0.85;
+
+    // Spring-damper buoyancy & hydrodynamic rotational damping
+    boat.vy     += ((targetY - boat.y) * 18.0 - boat.vy * 4.4) * subDt;
+    boat.vpitch += ((targetPitch - boat.pitch) * 15.0 - boat.vpitch * 3.8) * subDt;
+    boat.vroll  += ((targetRoll - boat.roll) * 14.0 - boat.vroll * 3.6) * subDt;
+
+    // Gentle calm evening drift so the boat softly tugs against a curving slack line before the storm arrives!
+    const calmDriftX = 0.08 + 0.24 * Math.sin(t * 0.56);
+    const calmDriftZ = -0.06 + 0.16 * Math.cos(t * 0.43);
+
+    // Storm gust force & dramatic swing when the dark rough water reaches the dock!
+    // Strong outflow wind pushes boat rightward & outward so the rope lifts from slack sag and snaps DEAD TAUT!
+    const gust = smoothstep(0.06, 0.80, w.wind);
+    const windFx = (2.85 + 0.85 * Math.sin(t * 0.82)) * gust * 5.8;
+    const windFz = (-1.15 + 0.55 * Math.cos(t * 0.64)) * gust * 3.8;
+
+    // Water drag & gentle wave surge
+    boat.vx += (calmDriftX + windFx - boat.vx * 2.15) * subDt;
+    boat.vz += (calmDriftZ + windFz - boat.vz * 2.15) * subDt;
+    // Dramatic weathercocking yaw swing as gust catches the hull broadside!
+    const targetRestYaw = lerp(2.48, 1.58, gust) + 0.16 * gust * Math.sin(t * 0.78);
+    const yawRestore = (targetRestYaw - boat.yaw) * (0.45 + 1.85 * gust);
+    boat.vyaw += (yawRestore - boat.vyaw * 2.3) * subDt;
+
+    boat.x += boat.vx * subDt;
+    boat.y += boat.vy * subDt;
+    boat.z += boat.vz * subDt;
+    boat.yaw   += boat.vyaw * subDt;
+    boat.pitch += boat.vpitch * subDt;
+    boat.roll  += boat.vroll * subDt;
+
+    // Keep boat cleanly clear of the finger pier & main front dock
+    if (boat.z > -6.0 && boat.x < -0.15) {
+      boat.x = -0.15;
+      if (boat.vx < 0) boat.vx *= -0.25;
+    }
+    if (boat.z > -4.75) {
+      boat.z = -4.75;
+      if (boat.vz > 0) boat.vz *= -0.25;
+    }
+
+    // 2. Tether Constraint from Dock Cleat to Boat Bow Ring (pulls taut & swings the boat!)
+    computeBoatBowWorld(boat, bowLocal);
+    const tx = CLEAT_POS[0] - boat.bowWorld[0];
+    const ty = CLEAT_POS[1] - boat.bowWorld[1];
+    const tz = CLEAT_POS[2] - boat.bowWorld[2];
+    const dist = Math.hypot(tx, ty, tz) || 1e-4;
+    const stretch = dist - ROPE_REST_LEN;
+    let tension = 0.0;
+    if (stretch > 0.0) {
+      const nx = tx / dist, ny = ty / dist, nz = tz / dist;
+      const kRope = 52.0;
+      const force = Math.min(34.0, stretch * kRope + stretch * stretch * 120.0);
+      tension = clamp(stretch * 12.0 + gust * 0.45, 0.0, 1.5);
+      boat.vx += nx * force * subDt;
+      boat.vz += nz * force * subDt;
+      const rx = boat.bowWorld[0] - boat.x;
+      const rz = boat.bowWorld[2] - boat.z;
+      const torqueY = (rz * nx - rx * nz) * force * 0.55;
+      boat.vyaw += torqueY * subDt;
+      if (stretch > 0.16) {
+        const corr = (stretch - 0.16) * 0.72;
+        boat.x += nx * corr;
+        boat.z += nz * corr;
+        computeBoatBowWorld(boat, bowLocal);
+      }
+    }
+    boat.ropeTension = lerp(boat.ropeTension, tension, 0.22);
+    // Combine true geometric stretch ratio & tension so taut line pulls unmistakably straight!
+    const distRatio = smoothstep(0.86, 0.995, dist / ROPE_REST_LEN);
+    boat.tautState = clamp(Math.max(distRatio, smoothstep(0.04, 0.42, boat.ropeTension)), 0.0, 1.0);
+
+    // Compute stereo pan toward the rowboat relative to current camera orientation
+    const bx = boat.x - CAM_POS[0], bz = boat.z - CAM_POS[2];
+    const bLen = Math.hypot(bx, bz) || 1;
+    const boatPan = (bx / bLen) * camRight[0] + (bz / bLen) * camRight[2];
+
+    // 3. Physics-Synced Hull Water Slap Events -> audio + water slap wake ring!
+    const relVertVel = Math.abs(boat.vy - sMid.vy) + Math.abs(boat.vroll) * 0.55 + Math.abs(boat.vpitch) * 0.4;
+    boat.slapCooldown = Math.max(0.0, boat.slapCooldown - subDt);
+    boat.slapEnergy = Math.max(0.0, boat.slapEnergy - subDt * 1.65);
+    const slapThreshold = lerp(0.11, 0.18, gust);
+    if (relVertVel > slapThreshold && boat.slapCooldown <= 0.0) {
+      const strength = clamp((relVertVel - slapThreshold * 0.7) * 3.8 + 0.22 * gust, 0.15, 1.0);
+      boat.slapEnergy = Math.max(boat.slapEnergy, strength);
+      boat.slapCooldown = lerp(1.15, 0.34, gust) + (hash2(t * 7.1, boat.x) * 0.55);
+      sound.triggerHullSlap(strength, boatPan);
+    }
+
+    // 4. Physics-Synced Wood Creak & Taut Rope Groans!
+    boat.creakCooldown = Math.max(0.0, boat.creakCooldown - subDt);
+    const creakDrive = boat.ropeTension * 0.9 + Math.abs(boat.vroll) * 0.6 + Math.abs(boat.vyaw) * 0.5;
+    if (boat.creakCooldown <= 0.0 && (creakDrive > 0.08 || (t < 11.5 && t > 1.2))) {
+      const isTaut = boat.ropeTension > 0.28;
+      const strength = clamp(0.32 + creakDrive * 0.85, 0.25, 1.15);
+      sound.triggerWoodCreak(strength, isTaut ? boatPan * 0.5 : (boatPan * 0.35 - 0.15), isTaut);
+      boat.creakCooldown = isTaut ? (0.9 + hash2(t * 3.3, 1.7) * 1.1) : (2.4 + hash2(t * 2.1, 4.9) * 2.1);
+    }
+
+    // 5. Step 26-Node Verlet Rope Chain (graceful catenary sag when slack -> snaps straight & humming taut under gust!)
+    const segLen = ROPE_REST_LEN / (ROPE_NODES - 1);
+    const damp = 0.94;
+    const windStrum = gust * 2.4;
+    // Gravity sag yields cleanly as hemp tension pulls the rope taut!
+    const effGrav = lerp(-9.2, -0.35, boat.tautState);
+    for (let i = 1; i < ROPE_NODES - 1; i++) {
+      const p = rope.pos[i], pr = rope.prev[i];
+      const vx = (p[0] - pr[0]) * damp;
+      const vy = (p[1] - pr[1]) * damp;
+      const vz = (p[2] - pr[2]) * damp;
+      pr[0] = p[0]; pr[1] = p[1]; pr[2] = p[2];
+      const f = i / (ROPE_NODES - 1);
+      const env = Math.sin(f * Math.PI);
+      const strum = Math.sin(t * 22.0 + i * 0.7) * windStrum * env * (0.15 + 0.65 * boat.tautState);
+      p[0] += vx + (w.windDirX * windStrum * 0.3 + strum * 0.25) * subDt * subDt;
+      p[1] += vy + (effGrav + strum * 0.25) * subDt * subDt;
+      p[2] += vz + (w.windDirZ * windStrum * 0.2) * subDt * subDt;
+      const wy = getWaterSurface(p[0], p[2], t).y + 0.014;
+      if (p[1] < wy) p[1] = lerp(p[1], wy, 0.7);
+    }
+    // Pin endpoints & run 26 relaxation passes + taut linear pull-in so line visibly snaps straight under load!
+    for (let iter = 0; iter < 26; iter++) {
+      rope.pos[0][0] = CLEAT_POS[0]; rope.pos[0][1] = CLEAT_POS[1]; rope.pos[0][2] = CLEAT_POS[2];
+      rope.pos[ROPE_NODES - 1][0] = boat.bowWorld[0];
+      rope.pos[ROPE_NODES - 1][1] = boat.bowWorld[1];
+      rope.pos[ROPE_NODES - 1][2] = boat.bowWorld[2];
+      for (let i = 0; i < ROPE_NODES - 1; i++) {
+        const a = rope.pos[i], b = rope.pos[i + 1];
+        const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+        const d = Math.hypot(dx, dy, dz) || 1e-5;
+        const diff = (d - segLen) / d;
+        const wA = i === 0 ? 0.0 : 0.5;
+        const wB = (i + 1 === ROPE_NODES - 1) ? 0.0 : 0.5;
+        const wSum = wA + wB || 1.0;
+        const sA = wA / wSum, sB = wB / wSum;
+        a[0] += dx * diff * sA; a[1] += dy * diff * sA; a[2] += dz * diff * sA;
+        b[0] -= dx * diff * sB; b[1] -= dy * diff * sB; b[2] -= dz * diff * sB;
+      }
+    }
+    if (boat.tautState > 0.35) {
+      const pull = smoothstep(0.35, 0.95, boat.tautState) * 0.78;
+      for (let i = 1; i < ROPE_NODES - 1; i++) {
+        const f = i / (ROPE_NODES - 1);
+        const vib = Math.sin(t * 28.0 + f * Math.PI * 3.0) * Math.sin(f * Math.PI) * 0.006 * boat.tautState;
+        const lx = lerp(CLEAT_POS[0], boat.bowWorld[0], f);
+        const ly = lerp(CLEAT_POS[1], boat.bowWorld[1], f) - 0.015 * Math.sin(f * Math.PI) * (1.0 - pull) + vib;
+        const lz = lerp(CLEAT_POS[2], boat.bowWorld[2], f);
+        rope.pos[i][0] = lerp(rope.pos[i][0], lx, pull);
+        rope.pos[i][1] = lerp(rope.pos[i][1], ly, pull);
+        rope.pos[i][2] = lerp(rope.pos[i][2], lz, pull);
+      }
+    }
+
+    // Update boat normal matrix (upper-left 3x3 of orthonormal rotation matrix)
+    const m = boat.modelMat;
+    boat.normalMat[0] = m[0]; boat.normalMat[1] = m[1]; boat.normalMat[2] = m[2];
+    boat.normalMat[3] = m[4]; boat.normalMat[4] = m[5]; boat.normalMat[5] = m[6];
+    boat.normalMat[6] = m[8]; boat.normalMat[7] = m[9]; boat.normalMat[8] = m[10];
+  }
+
+  // Update dynamic GPU buffers for the frayed twisted hemp rope + stray fiber wisps!
+  function uploadRopeMesh(dynMesh) {
+    const v = dynMesh.vData;
+    const idx = dynMesh.iData;
+    let vp = 0, ip = 0, vtx = 0;
+    const radial = 6;
+    const radius = 0.0155;
+
+    // 1. Main rope tube along Verlet chain
+    for (let i = 0; i < ROPE_NODES; i++) {
+      const p = rope.pos[i];
+      const pPrev = rope.pos[Math.max(0, i - 1)];
+      const pNext = rope.pos[Math.min(ROPE_NODES - 1, i + 1)];
+      let tx = pNext[0] - pPrev[0], ty = pNext[1] - pPrev[1], tz = pNext[2] - pPrev[2];
+      const tl = Math.hypot(tx, ty, tz) || 1;
+      tx /= tl; ty /= tl; tz /= tl;
+      let ux = 0, uy = 1, uz = 0;
+      if (Math.abs(ty) > 0.92) { ux = 1; uy = 0; }
+      let rx = ty * uz - tz * uy, ry = tz * ux - tx * uz, rz = tx * uy - ty * ux;
+      const rl = Math.hypot(rx, ry, rz) || 1;
+      rx /= rl; ry /= rl; rz /= rl;
+      ux = ry * tz - rz * ty; uy = rz * tx - rx * tz; uz = rx * ty - ry * tx;
+
+      const uCoord = (i / (ROPE_NODES - 1)) * 4.5;
+      // Slightly thicker knot wrap at cleat & bow ends
+      const knot = (i <= 1 || i >= ROPE_NODES - 2) ? 1.45 : 1.0;
+      for (let j = 0; j <= radial; j++) {
+        const a = (j / radial) * Math.PI * 2.0;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const nx = rx * ca + ux * sa;
+        const ny = ry * ca + uy * sa;
+        const nz = rz * ca + uz * sa;
+        v[vp++] = p[0] + nx * radius * knot;
+        v[vp++] = p[1] + ny * radius * knot;
+        v[vp++] = p[2] + nz * radius * knot;
+        v[vp++] = nx; v[vp++] = ny; v[vp++] = nz;
+        v[vp++] = uCoord; v[vp++] = j / radial;
+        v[vp++] = 4.0; // frayed rope material
+        v[vp++] = 1.0; v[vp++] = 0.96; v[vp++] = 0.90;
+        v[vp++] = 0.0;
+      }
+    }
+    const ring = radial + 1;
+    for (let i = 0; i < ROPE_NODES - 1; i++) {
+      for (let j = 0; j < radial; j++) {
+        const i0 = i * ring + j;
+        const i1 = i0 + 1;
+        const i2 = i0 + ring + 1;
+        const i3 = i0 + ring;
+        idx[ip++] = i0; idx[ip++] = i2; idx[ip++] = i1;
+        idx[ip++] = i0; idx[ip++] = i3; idx[ip++] = i2;
+      }
+    }
+    vtx = ROPE_NODES * ring;
+
+    // 2. Stray frayed hemp fiber wisps sprouting along the worn sections!
+    for (let f = 0; f < rope.frays.length; f++) {
+      const fr = rope.frays[f];
+      const fIdx = fr.t * (ROPE_NODES - 1);
+      const i0 = Math.min(ROPE_NODES - 2, Math.floor(fIdx));
+      const frac = fIdx - i0;
+      const a = rope.pos[i0], b = rope.pos[i0 + 1];
+      const px = lerp(a[0], b[0], frac);
+      const py = lerp(a[1], b[1], frac);
+      const pz = lerp(a[2], b[2], frac);
+      const ca = Math.cos(fr.ang), sa = Math.sin(fr.ang);
+      const dx = ca * fr.len;
+      const dy = (sa * 0.7 - 0.45) * fr.len;
+      const dz = Math.sin(fr.ang + fr.curl) * fr.len;
+      const w = 0.0045;
+      const base = vtx;
+      const pushF = (x, y, z, u, vv) => {
+        v[vp++] = x; v[vp++] = y; v[vp++] = z;
+        v[vp++] = ca; v[vp++] = 0.5; v[vp++] = sa;
+        v[vp++] = u; v[vp++] = vv; v[vp++] = 4.0;
+        v[vp++] = 1.08; v[vp++] = 1.02; v[vp++] = 0.90;
+        v[vp++] = 0.0;
+        vtx++;
+      };
+      pushF(px - w, py, pz, 0, 0);
+      pushF(px + w, py, pz, 0, 1);
+      pushF(px + dx, py + dy, pz + dz, 0.3, 0.5);
+      idx[ip++] = base; idx[ip++] = base + 1; idx[ip++] = base + 2;
+      idx[ip++] = base; idx[ip++] = base + 2; idx[ip++] = base + 1;
+    }
+
+    dynMesh.count = ip;
+    gl.bindBuffer(gl.ARRAY_BUFFER, dynMesh.vbo);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, v.subarray(0, vp));
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, dynMesh.ibo);
+    gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, idx.subarray(0, ip));
+  }
+
+  // Update realistic uneven eave water beads, intermittent drips & delicate glassy pouring streams!
+  function updateAndUploadEaves(dt, t, localRain, localWind, windDirX, windDirZ, troughs, dynMesh, camRight) {
+    const v = dynMesh.vData; // pos(3), uv(2), alpha(1) = 6 floats
+    const idx = dynMesh.iData;
+    let vp = 0, ip = 0, vtx = 0;
+    let totalFlow = 0.0;
+
+    const addV = (px, py, pz, ux, uy, al) => {
+      v[vp++] = px; v[vp++] = py; v[vp++] = pz;
+      v[vp++] = ux; v[vp++] = uy; v[vp++] = al;
+      vtx++;
+    };
+
+    for (let i = 0; i < troughs.length; i++) {
+      const tr = troughs[i];
+      const intake = localRain * (0.24 + 0.58 * tr.bias);
+      tr.water = clamp(tr.water + (intake - tr.water * 0.25) * dt, 0.0, 1.45);
+      const surge = 0.72 + 0.28 * Math.sin(t * (1.7 + tr.bias * 0.9) + tr.phase);
+      const targetFlow = (tr.kind === 'stream')
+        ? smoothstep(0.28, 0.78, tr.water) * tr.bias
+        : (tr.kind === 'drip' ? smoothstep(0.32, 0.85, tr.water) * 0.35 : 0.0);
+      tr.flow = lerp(tr.flow, targetFlow * surge, clamp(dt * 3.2, 0.0, 1.0));
+      totalFlow += tr.flow;
+
+      // 1. Small subtle hanging water bead collecting at the metal corrugation valley lip
+      if (tr.water > 0.10) {
+        const beadAmt = smoothstep(0.10, 0.48, tr.water);
+        const dropCycle = fract(t * (0.38 + 1.15 * tr.water) + tr.dropPhase);
+        const swell = (0.0055 + 0.0065 * Math.min(1.0, dropCycle * 1.4)) * beadAmt;
+        const base = vtx;
+        addV(tr.x - camRight[0]*swell, tr.y + 0.002, tr.z - camRight[2]*swell, -1, 0, beadAmt * 0.42);
+        addV(tr.x + camRight[0]*swell, tr.y + 0.002, tr.z + camRight[2]*swell,  1, 0, beadAmt * 0.42);
+        addV(tr.x + camRight[0]*swell*0.5, tr.y - swell * 2.4, tr.z + camRight[2]*swell*0.5,  1, 1, beadAmt * 0.36);
+        addV(tr.x - camRight[0]*swell*0.5, tr.y - swell * 2.4, tr.z - camRight[2]*swell*0.5, -1, 1, beadAmt * 0.36);
+        idx[ip++] = base; idx[ip++] = base+1; idx[ip++] = base+2;
+        idx[ip++] = base; idx[ip++] = base+2; idx[ip++] = base+3;
+
+        // Discrete detached falling water droplets for 'drip' troughs (and early 'stream' onset before full pour!)
+        if ((tr.kind === 'drip' || tr.flow < 0.22) && tr.water > 0.20) {
+          const numDrops = tr.kind === 'drip' ? 2 : 1;
+          for (let d = 0; d < numDrops; d++) {
+            const cyc = fract(t * (0.85 + 0.8 * tr.bias) + tr.dropPhase + d * 0.48);
+            const fallT = cyc * 0.72;
+            const fallY = tr.y - 0.5 * 9.8 * fallT * fallT;
+            if (fallY > 0.46 && fallY < tr.y - 0.02) {
+              const drift = localWind * fallT * fallT * 0.45;
+              const dw = 0.0032, dh = 0.045 + 0.14 * fallT;
+              const b2 = vtx;
+              addV(tr.x + windDirX*drift - camRight[0]*dw, fallY + dh, tr.z + windDirZ*drift - camRight[2]*dw, -1, 0, 0.36 * beadAmt);
+              addV(tr.x + windDirX*drift + camRight[0]*dw, fallY + dh, tr.z + windDirZ*drift + camRight[2]*dw,  1, 0, 0.36 * beadAmt);
+              addV(tr.x + windDirX*drift + camRight[0]*dw, fallY - dh, tr.z + windDirZ*drift + camRight[2]*dw,  1, 1, 0.24 * beadAmt);
+              addV(tr.x + windDirX*drift - camRight[0]*dw, fallY - dh, tr.z + windDirZ*drift - camRight[2]*dw, -1, 1, 0.24 * beadAmt);
+              idx[ip++] = b2; idx[ip++] = b2+1; idx[ip++] = b2+2;
+              idx[ip++] = b2; idx[ip++] = b2+2; idx[ip++] = b2+3;
+            }
+          }
+        }
+      }
+
+      // 2. Delicate, uneven, wind-swayed glassy pouring streams ONLY at organic roof low-points ('stream' troughs)!
+      if (tr.kind === 'stream' && tr.flow > 0.08) {
+        const segs = 12;
+        const base = vtx;
+        const gustSway = localWind * (0.36 + 0.22 * Math.sin(t * 3.1 + tr.phase));
+        const bottomY = 0.46;
+        const height = tr.y - bottomY;
+        const ribbonW = 0.0024 + 0.0032 * Math.min(1.1, tr.flow);
+        for (let s = 0; s <= segs; s++) {
+          const u = s / segs;
+          const py = tr.y - u * height;
+          const sway = u * u * gustSway;
+          const flutter = Math.sin(u * 10.5 - t * 16.0 + tr.phase) * 0.022 * u;
+          const px = tr.x + windDirX * sway + flutter;
+          const pz = tr.z + windDirZ * sway - 0.08 * u; // slight forward drip arc off the sloped roof edge!
+          const w = ribbonW * (0.8 + 0.65 * u);
+          const alpha = clamp(tr.flow * 0.36, 0.0, 0.46) * (1.0 - 0.35 * u * u);
+          addV(px - camRight[0] * w, py, pz - camRight[2] * w, -1.0, u, alpha);
+          addV(px + camRight[0] * w, py, pz + camRight[2] * w,  1.0, u, alpha);
+        }
+        for (let s = 0; s < segs; s++) {
+          const i0 = base + s * 2;
+          idx[ip++] = i0; idx[ip++] = i0 + 1; idx[ip++] = i0 + 3;
+          idx[ip++] = i0; idx[ip++] = i0 + 3; idx[ip++] = i0 + 2;
+        }
+      }
+    }
+
+    dynMesh.count = ip;
+    if (ip > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, dynMesh.vbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, v.subarray(0, vp));
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, dynMesh.ibo);
+      gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, 0, idx.subarray(0, ip));
+    }
+    return clamp(totalFlow / 6.5, 0.0, 1.0);
+  }
+
+  // =========================================================================
+  // 10. INITIALIZE SCENE ASSETS & STATE
+  // =========================================================================
+  const textures = createProceduralTextures();
+  const boathouseData = buildBoathouseAndDock();
+  const rowboatData = buildRowboat();
+  const waterMesh = buildWaterMesh();
+  const terrainMesh = buildTerrainMesh();
+  const pineForest = buildPineForest();
+  const rainSystem = buildRainSystem();
+
+  const ropeDynMesh = createDynamicMesh(ROPE_NODES * 8 + rope.frays.length * 4, ROPE_NODES * 48 + rope.frays.length * 8, 13, [
+    [0, 3, 0], [1, 3, 3], [2, 2, 6], [3, 1, 8], [4, 3, 9], [5, 1, 12]
+  ]);
+  const eaveDynMesh = createDynamicMesh(32 * 36, 32 * 140, 6, [
+    [0, 3, 0], [1, 2, 3], [2, 1, 5]
+  ]);
+
+  const sound = new SoundEngine();
+
+  // Simulation State
+  const sim = {
+    entered: false,
+    stormTime: 0.0,
+    idleTime: 0.0,
+    wetness: 0.0,
+    eaveFlow: 0.0,
+    firstStrikeFired: false,
+    firstStrikePrebuilt: null,
+    strikeCounter: 0,
+    activeStrikes: [],  // active visual + audio strikes
+    strikeLog: [],      // full diagnostic history (up to last 12 displayed)
+    diagVisible: false,
+
+    // Camera state (damped smooth drag + zoom)
+    yaw: DEFAULT_YAW,
+    pitch: DEFAULT_PITCH,
+    fov: DEFAULT_FOV,
+    targetYaw: DEFAULT_YAW,
+    targetPitch: DEFAULT_PITCH,
+    targetFov: DEFAULT_FOV,
+
+    // Matrices & camera basis
+    projMat: Mat4.create(),
+    viewMat: Mat4.create(),
+    viewProjMat: Mat4.create(),
+    invViewProjMat: Mat4.create(),
+    identityMat: Mat4.identity(Mat4.create()),
+    identityNorm: new Float32Array([1,0,0, 0,1,0, 0,0,1]),
+    camForward: new Float32Array([0, 0, -1]),
+    camRight: new Float32Array([1, 0, 0]),
+    camUp: new Float32Array([0, 1, 0])
+  };
+
+  resetBoatAndRope(rowboatData.bowRingLocal);
+
+  // Pre-build deterministic first bolt geometry so t=22.000s flash has zero frame hitch!
+  function ensureFirstBoltPrebuilt() {
+    if (!sim.firstStrikePrebuilt) {
+      sim.firstStrikePrebuilt = generateLightningBolt(FIRST_STRIKE_POS, STORM_SEED ^ 0x10290001);
+    }
+  }
+  ensureFirstBoltPrebuilt();
+
+  // Trigger a Lightning Strike at an exact 3D point!
+  function triggerStrike(endPos, isScripted = false) {
+    sim.strikeCounter++;
+    const idx = sim.strikeCounter;
+    const dist = Math.hypot(endPos[0] - CAM_POS[0], endPos[1] - CAM_POS[1], endPos[2] - CAM_POS[2]);
+    const predictedDelay = dist / SPEED_OF_SOUND;
+
+    let bolt;
+    const seed = isScripted
+      ? (STORM_SEED ^ 0x10290001)
+      : ((STORM_SEED + idx * 0x9E3779B9 + Math.round(endPos[0] * 13) * 2654435761 + Math.round(endPos[2] * 17) * 2246822519) >>> 0);
+
+    if (isScripted && sim.firstStrikePrebuilt) {
+      bolt = sim.firstStrikePrebuilt;
+      sim.firstStrikePrebuilt = null; // consume (rebuilt on R replay)
+    } else {
+      bolt = generateLightningBolt(endPos, seed);
+    }
+
+    const flashAudioTime = sound.ready ? sound.ctx.currentTime : 0.0;
+    const dirX = endPos[0] - CAM_POS[0];
+    const dirZ = endPos[2] - CAM_POS[2];
+    const hLen = Math.hypot(dirX, dirZ) || 1.0;
+    const initialPan = ((dirX / hLen) * sim.camRight[0] + (dirZ / hLen) * sim.camRight[2]) * 0.92;
+
+    const strike = {
+      id: idx,
+      label: isScripted ? 'far shore' : (endPos[1] <= 0.15 ? 'lake' : 'ridge'),
+      seed,
+      bolt,
+      endPos: new Float32Array(endPos),
+      dist,
+      predictedDelay,
+      flashSimTime: sim.stormTime,
+      flashAudioTime,
+      measuredOnsetTime: null,
+      measuredDelay: null,
+      audioHandle: null,
+      disposed: false
+    };
+
+    strike.audioHandle = sound.scheduleThunder(strike, initialPan);
+    sim.activeStrikes.push(strike);
+    sim.strikeLog.push(strike);
+    if (sim.strikeLog.length > 10) sim.strikeLog.shift();
+
+    if (isScripted) {
+      sim.firstStrikeFired = true;
+      canvas.classList.add('strike-ready');
+    }
+    return strike;
+  }
+
+  // Replay the exact same storm from the exact same seed!
+  function replayStorm() {
+    for (const s of sim.activeStrikes) {
+      if (s.bolt && !s.disposed) { s.bolt.dispose(); s.disposed = true; }
+    }
+    sim.activeStrikes.length = 0;
+    sim.strikeLog.length = 0;
+    sim.strikeCounter = 0;
+    sim.stormTime = 0.0;
+    sim.wetness = 0.0;
+    sim.eaveFlow = 0.0;
+    sim.firstStrikeFired = false;
+    canvas.classList.remove('strike-ready');
+
+    for (const tr of boathouseData.eaveTroughs) {
+      tr.water = 0.0;
+      tr.flow = 0.0;
+    }
+    resetBoatAndRope(rowboatData.bowRingLocal);
+    sound.reset(STORM_SEED);
+    ensureFirstBoltPrebuilt();
+
+    // Gently return to opening eye-level framing
+    sim.targetYaw = DEFAULT_YAW;
+    sim.targetPitch = DEFAULT_PITCH;
+    sim.targetFov = DEFAULT_FOV;
+  }
+
+  // =========================================================================
+  // 11. INPUT CONTROLS (ENTER, DRAG LOOK, SCROLL/PINCH ZOOM, CLICK STRIKE, R, D)
+  // =========================================================================
+  const enterOverlay = document.getElementById('enter-overlay');
+  const enterBtn = document.getElementById('enter-btn');
+  const diagEl = document.getElementById('diag');
+  const diagMetaEl = document.getElementById('diag-meta');
+  const diagBodyEl = document.getElementById('diag-body');
+
+  function handleEnter() {
+    if (sim.entered) return;
+    sim.entered = true;
+    sim.stormTime = 0.0;
+    sound.init();
+    sound.reset(STORM_SEED);
+    enterOverlay.classList.add('hidden');
+  }
+  enterBtn.addEventListener('click', handleEnter);
+
+  // Pointer drag look + click/tap picking + two-finger pinch zoom
+  const pointers = new Map();
+  let dragPrimaryId = null;
+  let dragDownX = 0, dragDownY = 0;
+  let dragLastX = 0, dragLastY = 0;
+  let dragTravel = 0;
+  let pinchStartDist = 0, pinchStartFov = DEFAULT_FOV;
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (!sim.entered) return;
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointers.size === 1) {
+      dragPrimaryId = e.pointerId;
+      dragDownX = dragLastX = e.clientX;
+      dragDownY = dragLastY = e.clientY;
+      dragTravel = 0;
+    } else if (pointers.size === 2) {
+      // Begin pinch-to-zoom
+      dragPrimaryId = null;
+      const pts = Array.from(pointers.values());
+      pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+      pinchStartFov = sim.targetFov;
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointers.size === 2) {
+      const pts = Array.from(pointers.values());
+      const curDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y) || 1;
+      const ratio = pinchStartDist / curDist;
+      sim.targetFov = clamp(pinchStartFov * ratio, 20.0, 68.0);
+      dragTravel = 999;
+      return;
+    }
+
+    if (e.pointerId === dragPrimaryId) {
+      const dx = e.clientX - dragLastX;
+      const dy = e.clientY - dragLastY;
+      dragLastX = e.clientX;
+      dragLastY = e.clientY;
+      dragTravel += Math.hypot(dx, dy);
+      if (dragTravel > 5) canvas.classList.add('dragging');
+
+      const sens = (sim.fov / 54.0) * 0.0031;
+      sim.targetYaw = clamp(sim.targetYaw - dx * sens, -2.18, 2.18);
+      sim.targetPitch = clamp(sim.targetPitch - dy * sens, -0.74, 0.96);
+    }
+  });
+
+  function onPointerRelease(e) {
+    if (!pointers.has(e.pointerId)) return;
+    const wasPrimary = (e.pointerId === dragPrimaryId);
+    const travel = dragTravel;
+    pointers.delete(e.pointerId);
+    if (pointers.size === 0) {
+      dragPrimaryId = null;
+      canvas.classList.remove('dragging');
+    }
+
+    // Crisp click or tap (not a drag!) after the first scripted strike -> pick 3D lake/terrain point!
+    if (wasPrimary && travel <= 6.5 && sim.entered && sim.firstStrikeFired) {
+      const rect = canvas.getBoundingClientRect();
+      const ndcX = ((e.clientX - rect.left) / rect.width) * 2.0 - 1.0;
+      const ndcY = 1.0 - ((e.clientY - rect.top) / rect.height) * 2.0;
+
+      // Unproject click ray through inverse view-projection matrix
+      const m = sim.invViewProjMat;
+      const fx = m[0] * ndcX + m[4] * ndcY + m[8]  + m[12];
+      const fy = m[1] * ndcX + m[5] * ndcY + m[9]  + m[13];
+      const fz = m[2] * ndcX + m[6] * ndcY + m[10] + m[14];
+      const fw = m[3] * ndcX + m[7] * ndcY + m[11] + m[15];
+      let rdx = fx / fw - CAM_POS[0];
+      let rdy = fy / fw - CAM_POS[1];
+      let rdz = fz / fw - CAM_POS[2];
+      const rl = Math.hypot(rdx, rdy, rdz) || 1;
+      rdx /= rl; rdy /= rl; rdz /= rl;
+
+      const hit = pickLakeOrTerrain(CAM_POS, [rdx, rdy, rdz]);
+      if (hit) {
+        triggerStrike(hit.pos, false);
+      }
+    }
+  }
+  canvas.addEventListener('pointerup', onPointerRelease);
+  canvas.addEventListener('pointercancel', onPointerRelease);
+
+  // Scroll wheel & trackpad pinch zoom
+  canvas.addEventListener('wheel', (e) => {
+    if (!sim.entered) return;
+    e.preventDefault();
+    const step = e.ctrlKey ? e.deltaY * 0.24 : e.deltaY * 0.045;
+    sim.targetFov = clamp(sim.targetFov + step, 20.0, 68.0);
+  }, { passive: false });
+
+  // Keyboard shortcuts: R = replay from same seed, D = toggle compact diagnostic overlay
+  window.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (key === 'd') {
+      sim.diagVisible = !sim.diagVisible;
+      diagEl.classList.toggle('visible', sim.diagVisible);
+    } else if (key === 'r' && sim.entered) {
+      replayStorm();
+    } else if ((key === 'enter' || key === ' ') && !sim.entered) {
+      handleEnter();
+    }
+  });
+
+  // =========================================================================
+  // 12. DIAGNOSTIC OVERLAY RENDERER (COMPACT, HIDDEN BY DEFAULT)
+  // =========================================================================
+  let lastDiagUpdate = 0;
+  function updateDiagnosticOverlay(nowMs, localW) {
+    if (!sim.diagVisible || nowMs - lastDiagUpdate < 65) return;
+    lastDiagUpdate = nowMs;
+
+    const audioNow = sound.ready ? sound.ctx.currentTime : 0;
+    diagMetaEl.textContent =
+      `t=${sim.stormTime.toFixed(1)}s  seed=0x${STORM_SEED.toString(16).toUpperCase()}  c=343 m/s  wind=${(localW.wind * 18).toFixed(1)}m/s`;
+
+    if (sim.strikeLog.length === 0) {
+      diagBodyEl.innerHTML = `<div class="empty">Awaiting first strike (1,029.0 m @ t=${FIRST_STRIKE_TIME.toFixed(1)}s)…</div>`;
+      return;
+    }
+
+    let html = '<table><thead><tr><th>Strike</th><th>Dist</th><th>Pred</th><th>Measured</th></tr></thead><tbody>';
+    for (let i = sim.strikeLog.length - 1; i >= 0; i--) {
+      const s = sim.strikeLog[i];
+      const distStr = s.dist.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' m';
+      const predStr = s.predictedDelay.toFixed(3) + ' s';
+      let measStr, cls;
+      if (s.measuredDelay !== null) {
+        const errMs = (s.measuredDelay - s.predictedDelay) * 1000.0;
+        const sign = errMs >= 0 ? '+' : '';
+        measStr = `${s.measuredDelay.toFixed(3)} s (${sign}${errMs.toFixed(1)}ms)`;
+        cls = 'arrived';
+      } else {
+        const rem = Math.max(0.0, s.predictedDelay - (audioNow - s.flashAudioTime));
+        measStr = `in flight (-${rem.toFixed(2)}s)`;
+        cls = 'pending';
+      }
+      html += `<tr class="${cls}"><td>#${s.id} ${s.label}</td><td>${distStr}</td><td>${predStr}</td><td class="meas">${measStr}</td></tr>`;
+    }
+    html += '</tbody></table>';
+    diagBodyEl.innerHTML = html;
+  }
+
+  // =========================================================================
+  // 13. SHARED UNIFORM UPLOADER & MAIN RENDER LOOP
+  // =========================================================================
+  const flashPosArr = new Float32Array(16);
+  const flashTopArr = new Float32Array(16);
+  const boltPtsArr  = new Float32Array(24 * 3);
+
+  function bindCommonUniforms(prog, time) {
+    const u = prog.u;
+    if (u.uTime !== undefined) gl.uniform1f(u.uTime, time);
+    if (u.uCamPos !== undefined) gl.uniform3fv(u.uCamPos, CAM_POS);
+    if (u.uWetness !== undefined) gl.uniform1f(u.uWetness, sim.wetness);
+    if (u.uFlashPos !== undefined) gl.uniform4fv(u.uFlashPos, flashPosArr);
+    if (u.uFlashTop !== undefined) gl.uniform4fv(u.uFlashTop, flashTopArr);
+  }
+
+  let lastFrameMs = performance.now();
+
+  function renderFrame(nowMs) {
+    requestAnimationFrame(renderFrame);
+
+    const rawDt = (nowMs - lastFrameMs) * 0.001;
+    lastFrameMs = nowMs;
+    const dt = clamp(rawDt, 0.001, 0.05);
+
+    // Resize canvas & HDR FBOs cleanly for HiDPI displays (capped at DPR 2.0 for silky laptop 60 FPS)
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.0);
+    const cw = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+    const ch = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+    resizeFramebuffers(cw, ch);
+
+    // Advance storm clock once Enter is clicked; gentle calm preview before entering
+    if (sim.entered) {
+      sim.stormTime += dt;
+    } else {
+      sim.idleTime += dt;
+    }
+    const simT = sim.entered ? sim.stormTime : (0.15 * Math.sin(sim.idleTime * 0.4));
+
+    // Smooth camera damping
+    const camLerp = 1.0 - Math.exp(-dt * 14.0);
+    sim.yaw   = lerp(sim.yaw, sim.targetYaw, camLerp);
+    sim.pitch = lerp(sim.pitch, sim.targetPitch, camLerp);
+    sim.fov   = lerp(sim.fov, sim.targetFov, camLerp);
+
+    // Subtle organic breathing sway while standing inside the shelter
+    const breatheY = Math.sin(nowMs * 0.0011) * 0.004;
+    const eye = [CAM_POS[0], CAM_POS[1] + breatheY, CAM_POS[2]];
+    const cp = Math.cos(sim.pitch), sp = Math.sin(sim.pitch);
+    const cy = Math.cos(sim.yaw),   sy = Math.sin(sim.yaw);
+    sim.camForward[0] = sy * cp;
+    sim.camForward[1] = sp;
+    sim.camForward[2] = -cy * cp;
+    sim.camRight[0] = cy;
+    sim.camRight[1] = 0.0;
+    sim.camRight[2] = sy;
+    sim.camUp[0] = -sy * sp;
+    sim.camUp[1] = cp;
+    sim.camUp[2] = cy * sp;
+
+    const target = [eye[0] + sim.camForward[0], eye[1] + sim.camForward[1], eye[2] + sim.camForward[2]];
+    Mat4.perspective(sim.projMat, (sim.fov * Math.PI) / 180.0, cw / ch, 0.08, 4200.0);
+    Mat4.lookAt(sim.viewMat, eye, target, [0, 1, 0]);
+    Mat4.multiply(sim.viewProjMat, sim.projMat, sim.viewMat);
+    Mat4.invert(sim.invViewProjMat, sim.viewProjMat);
+
+    // Unified weather evaluation at the boathouse dock
+    const localW = getWeatherAt(0.0, -2.0, simT);
+    if (sim.entered) {
+      // Wetness integrates from local rain (dries slowly if ever zero)
+      sim.wetness = clamp(sim.wetness + (localW.rain * 0.165 - (1.0 - localW.rain) * 0.01) * dt, 0.0, 1.0);
+    }
+
+    // Step coupled rowboat & frayed rope physics
+    stepBoatAndRope(dt, simT, rowboatData.bowRingLocal, sound, sim.camRight);
+    uploadRopeMesh(ropeDynMesh);
+
+    // Update roof eave water collection & uneven pouring streams
+    sim.eaveFlow = updateAndUploadEaves(
+      dt, simT, localW.rain, localW.wind, localW.windDirX, localW.windDirZ,
+      boathouseData.eaveTroughs, eaveDynMesh, sim.camRight
+    );
+
+    // Update ambient weather audio (wind arrives ONLY when gust front reaches the dock!)
+    if (sim.entered) {
+      sound.updateWeatherAudio(dt, localW.wind, localW.rain, sim.eaveFlow, sim.stormTime);
+    }
+
+    // Fire scripted first lightning strike on the far shore at exact t = 22.0 s (1,029.000 m -> 3.000 s!)
+    if (sim.entered && !sim.firstStrikeFired && sim.stormTime >= FIRST_STRIKE_TIME) {
+      triggerStrike(FIRST_STRIKE_POS, true);
+    }
+
+    // Update active lightning strikes: flash flicker, live stereo panning, and Web Audio onset probing!
+    flashPosArr.fill(0);
+    flashTopArr.fill(0);
+    boltPtsArr.fill(0);
+    let activeSlot = 0;
+
+    for (let i = sim.activeStrikes.length - 1; i >= 0; i--) {
+      const s = sim.activeStrikes[i];
+      const age = sim.stormTime - s.flashSimTime;
+
+      // Update live stereo panning as the user drags to look around!
+      if (s.audioHandle && sound.ready) {
+        const dx = s.endPos[0] - CAM_POS[0];
+        const dz = s.endPos[2] - CAM_POS[2];
+        const dl = Math.hypot(dx, dz) || 1.0;
+        const pan = clamp(((dx / dl) * sim.camRight[0] + (dz / dl) * sim.camRight[2]) * 0.92, -0.94, 0.94);
+        s.audioHandle.panner.pan.setTargetAtTime(pan, sound.ctx.currentTime, 0.02);
+        sound.probeOnset(s);
+      }
+
+      const fl = evalBoltFlicker(s.bolt, age);
+      s._flicker = fl;
+      if (fl.flash > 0.001 && activeSlot < 4) {
+        flashPosArr[activeSlot * 4]     = s.endPos[0];
+        flashPosArr[activeSlot * 4 + 1] = s.endPos[1];
+        flashPosArr[activeSlot * 4 + 2] = s.endPos[2];
+        flashPosArr[activeSlot * 4 + 3] = fl.flash;
+
+        flashTopArr[activeSlot * 4]     = s.bolt.startPos[0];
+        flashTopArr[activeSlot * 4 + 1] = s.bolt.startPos[1];
+        flashTopArr[activeSlot * 4 + 2] = s.bolt.startPos[2];
+        flashTopArr[activeSlot * 4 + 3] = age;
+
+        boltPtsArr.set(s.bolt.samplePts, activeSlot * 18);
+        activeSlot++;
+      }
+
+      // Free GPU bolt buffers once visual flash is long finished (keep audio tracking until thunder arrives)
+      if (age > 0.65 && !s.disposed && s.bolt) {
+        s.bolt.dispose();
+        s.disposed = true;
+      }
+      if (age > s.predictedDelay + 10.5) {
+        sim.activeStrikes.splice(i, 1);
+      }
+    }
+
+    // =========================================================================
+    // RENDER PASS 1: HDR SCENE BUFFER
+    // =========================================================================
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboState.sceneFbo);
+    gl.viewport(0, 0, cw, ch);
+    gl.clearColor(0.02, 0.03, 0.05, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    // 1. Sky & Advancing Low Storm Shelf Cloud
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.useProgram(skyProg.program);
+    gl.uniformMatrix4fv(skyProg.u.uInvViewProj, false, sim.invViewProjMat);
+    bindCommonUniforms(skyProg, simT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+
+    // 2. Mountain Lake Terrain Amphitheater
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+    gl.useProgram(terrainProg.program);
+    gl.uniformMatrix4fv(terrainProg.u.uViewProj, false, sim.viewProjMat);
+    bindCommonUniforms(terrainProg, simT);
+    gl.bindVertexArray(terrainMesh.vao);
+    gl.drawElements(gl.TRIANGLES, terrainMesh.count, gl.UNSIGNED_INT, 0);
+
+    // 3. Instanced Pine Tree Silhouettes on Ridges & Shorelines
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(pineProg.program);
+    gl.uniformMatrix4fv(pineProg.u.uViewProj, false, sim.viewProjMat);
+    bindCommonUniforms(pineProg, simT);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, textures.pine);
+    gl.uniform1i(pineProg.u.uPineTex, 0);
+    gl.bindVertexArray(pineForest.vao);
+    gl.drawElementsInstanced(gl.TRIANGLES, pineForest.idxCount, gl.UNSIGNED_SHORT, 0, pineForest.instCount);
+
+    // 4. Lake Water Surface (Synchronized Waves, Dark Gust Patch, Rain Rings, Hull Cutout, Broken Bolt Reflection!)
+    gl.useProgram(waterProg.program);
+    gl.uniformMatrix4fv(waterProg.u.uViewProj, false, sim.viewProjMat);
+    bindCommonUniforms(waterProg, simT);
+    gl.uniform4f(waterProg.u.uBoatPose, boat.x, boat.z, Math.cos(boat.yaw), Math.sin(boat.yaw));
+    gl.uniform1f(waterProg.u.uBoatSlap, boat.slapEnergy);
+    gl.uniform1f(waterProg.u.uEaveFlow, sim.eaveFlow);
+    gl.uniform3fv(waterProg.u.uBoltPts, boltPtsArr);
+    gl.bindVertexArray(waterMesh.vao);
+    gl.drawElements(gl.TRIANGLES, waterMesh.count, gl.UNSIGNED_INT, 0);
+
+    // 5. Boathouse, Corrugated Metal Roof, Dock Planks, Rowboat & Frayed Rope
+    gl.useProgram(solidProg.program);
+    gl.uniformMatrix4fv(solidProg.u.uViewProj, false, sim.viewProjMat);
+    bindCommonUniforms(solidProg, simT);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, textures.wood);  gl.uniform1i(solidProg.u.uWoodTex, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, textures.metal); gl.uniform1i(solidProg.u.uMetalTex, 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, textures.boat);  gl.uniform1i(solidProg.u.uBoatTex, 2);
+
+    // 5a. Boathouse & Dock
+    gl.uniformMatrix4fv(solidProg.u.uModel, false, sim.identityMat);
+    gl.uniformMatrix3fv(solidProg.u.uNormalMat, false, sim.identityNorm);
+    gl.bindVertexArray(boathouseData.mesh.vao);
+    gl.drawElements(gl.TRIANGLES, boathouseData.mesh.count, boathouseData.mesh.type, 0);
+
+    // 5b. Frayed Mooring Rope
+    gl.bindVertexArray(ropeDynMesh.vao);
+    gl.drawElements(gl.TRIANGLES, ropeDynMesh.count, gl.UNSIGNED_SHORT, 0);
+
+    // 5c. Weathered Rowboat
+    gl.uniformMatrix4fv(solidProg.u.uModel, false, boat.modelMat);
+    gl.uniformMatrix3fv(solidProg.u.uNormalMat, false, boat.normalMat);
+    gl.bindVertexArray(rowboatData.mesh.vao);
+    gl.drawElements(gl.TRIANGLES, rowboatData.mesh.count, rowboatData.mesh.type, 0);
+
+    // 6. Translucent Eave Beads & Uneven Pouring Streams + Falling 3D Rain Streaks
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+
+    if (eaveDynMesh.count > 0) {
+      gl.useProgram(eaveProg.program);
+      gl.uniformMatrix4fv(eaveProg.u.uViewProj, false, sim.viewProjMat);
+      bindCommonUniforms(eaveProg, simT);
+      gl.bindVertexArray(eaveDynMesh.vao);
+      gl.drawElements(gl.TRIANGLES, eaveDynMesh.count, gl.UNSIGNED_SHORT, 0);
+    }
+
+    if (localW.rain > 0.015) {
+      gl.useProgram(rainProg.program);
+      gl.uniformMatrix4fv(rainProg.u.uViewProj, false, sim.viewProjMat);
+      gl.uniform3fv(rainProg.u.uCamRight, sim.camRight);
+      gl.uniform1f(rainProg.u.uLocalRain, localW.rain);
+      gl.uniform2f(rainProg.u.uWindVec, localW.windDirX * localW.wind, localW.windDirZ * localW.wind);
+      bindCommonUniforms(rainProg, simT);
+      gl.bindVertexArray(rainSystem.vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0, rainSystem.count);
+    }
+
+    // 7. Additive HDR Branching Lightning Bolts + Cloud & Impact Arc Flares
+    gl.blendFunc(gl.ONE, gl.ONE);
+    for (let i = 0; i < sim.activeStrikes.length; i++) {
+      const s = sim.activeStrikes[i];
+      if (s.disposed || !s._flicker || s._flicker.flash <= 0.001) continue;
+      const fl = s._flicker;
+
+      // Branching plasma bolt ribbons
+      gl.useProgram(boltProg.program);
+      gl.uniformMatrix4fv(boltProg.u.uViewProj, false, sim.viewProjMat);
+      gl.uniform3fv(boltProg.u.uCamPos, CAM_POS);
+      gl.uniform1f(boltProg.u.uIntensity, fl.trunk);
+      gl.uniform1f(boltProg.u.uBranchIntensity, fl.branch);
+      gl.bindVertexArray(s.bolt.vao);
+      gl.drawElements(gl.TRIANGLES, s.bolt.idxCount, gl.UNSIGNED_SHORT, 0);
+
+      // Cloud-base bloom & water/shore touchdown arc flare
+      gl.useProgram(flareProg.program);
+      gl.uniformMatrix4fv(flareProg.u.uViewProj, false, sim.viewProjMat);
+      gl.uniform3fv(flareProg.u.uCamRight, sim.camRight);
+      gl.uniform3fv(flareProg.u.uCamUp, sim.camUp);
+      gl.bindVertexArray(null);
+
+      // Impact arc flare
+      gl.uniform3fv(flareProg.u.uCenter, s.endPos);
+      gl.uniform1f(flareProg.u.uRadius, clamp(s.dist * 0.032, 6.0, 44.0));
+      gl.uniform3f(flareProg.u.uColor, 0.85, 0.94, 1.35);
+      gl.uniform1f(flareProg.u.uIntensity, fl.trunk * 2.2);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+      // Cloud attachment scatter flare
+      gl.uniform3fv(flareProg.u.uCenter, s.bolt.startPos);
+      gl.uniform1f(flareProg.u.uRadius, clamp(s.dist * 0.24, 65.0, 290.0));
+      gl.uniform3f(flareProg.u.uColor, 0.45, 0.68, 1.15);
+      gl.uniform1f(flareProg.u.uIntensity, fl.flash * 1.15);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindVertexArray(null);
+
+    // =========================================================================
+    // RENDER PASS 2: QUARTER-RES HDR BLOOM & ACES FILMIC COMPOSITE
+    // =========================================================================
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboState.bloomFboA);
+    gl.viewport(0, 0, fboState.bw, fboState.bh);
+    gl.useProgram(bloomThresholdProg.program);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, fboState.sceneTex);
+    gl.uniform1i(bloomThresholdProg.u.uSceneTex, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboState.bloomFboB);
+    gl.useProgram(bloomBlurProg.program);
+    gl.bindTexture(gl.TEXTURE_2D, fboState.bloomTexA);
+    gl.uniform1i(bloomBlurProg.u.uTex, 0);
+    gl.uniform2f(bloomBlurProg.u.uDir, 1.0 / fboState.bw, 0.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fboState.bloomFboA);
+    gl.bindTexture(gl.TEXTURE_2D, fboState.bloomTexB);
+    gl.uniform2f(bloomBlurProg.u.uDir, 0.0, 1.0 / fboState.bh);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    // Final screen composite
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, cw, ch);
+    gl.useProgram(compositeProg.program);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, fboState.sceneTex);  gl.uniform1i(compositeProg.u.uSceneTex, 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, fboState.bloomTexA); gl.uniform1i(compositeProg.u.uBloomTex, 1);
+    gl.uniform1f(compositeProg.u.uTime, nowMs * 0.001);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    updateDiagnosticOverlay(nowMs, localW);
+  }
+
+  requestAnimationFrame(renderFrame);
+})();
+</script>
+</body>
+</html>
