@@ -47,7 +47,7 @@ Folders with multiple versions are grouped by subject. Open a subfolder to see w
 
 | Explore | Projects |
 | --- | --- |
-| Games | [Monaco Grand Prix](monaco/) · [The Last Flight](flight-gpt-6.3-astra-persistent/) · [San Francisco earthquake](sf-earthquake-gpt-6.3-astra-persistent/) · [Times Square lava escape](time-square-gpt-6.3-astra/) |
+| Games | [Front Lawn](plant-vs-zombies-gpt-6.3-astra/) · [Monaco Grand Prix](monaco/) · [The Last Flight](flight-gpt-6.3-astra-persistent/) · [San Francisco earthquake](sf-earthquake-gpt-6.3-astra-persistent/) · [Times Square lava escape](time-square-gpt-6.3-astra/) |
 | Racing and flight | [2026 Code Race](2026-race/) · [F1 wind tunnel](f1-wind/) · [Afterburn](jet-gpt-6.3-astra-ultra/) · [Meridian Airport](airport-gpt-6.2-astra-ultra/) |
 | Water and weather | [Three Seconds to Thunder](thunder/) · [U.S. flag in the wind](us-flag-gpt-6.3-astra-xhigh/) · [Titanic · What If](titanic-gpt-6.3-astra-persistent/) · [A sip of water (four models)](water-benchmark-1226/) · [Tsunami flumes](tsunami-benchmark/) · [Storm at sea](storm/) · [Kansas tornado](tornado/) · [Wildfire](fire/) · [Ship in a bottle](ship-bottle-gpt-6.2-astra-ultra/) |
 | Light and materials | [Apple and water](2minutepapers/apple/) · [Sea and shore](2minutepapers/sea/) · [Whiskey and ice](ice/) · [Chocolate and strawberries](chocolate/) |
