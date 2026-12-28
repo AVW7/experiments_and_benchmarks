@@ -1,0 +1,919 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#5996cf">
+<title>Old Glory · Wind simulation</title>
+<style>
+  * { box-sizing: border-box }
+  :root { color-scheme: dark; font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif }
+  body { margin: 0; overflow: hidden; background: linear-gradient(#4384c4,#d8edff); color: white }
+  #scene { display: block; width: 100vw; height: 100vh; height: 100dvh; touch-action: none }
+  #scene.over { cursor: grab }
+  #scene.pulling { cursor: grabbing }
+  .controls {
+    position: fixed; right: max(env(safe-area-inset-right), 3vw, 16px);
+    bottom: max(calc(env(safe-area-inset-bottom) + 14px), 4vh, 16px);
+    display: flex; align-items: center; gap: 14px; height: 50px; padding: 0 5px 0 18px;
+    background: rgba(13,34,56,.66); border: 1px solid #ffffff4a; border-radius: 32px;
+    box-shadow: 0 3px 16px #1c426021, inset 0 1px #ffffff0d;
+    backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+    user-select: none; -webkit-user-select: none;
+  }
+  svg { display: block; flex: none }
+  output { width: 49px; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; font-weight: 550 }
+  output span { color: #e0edf8; font-weight: 450; font-size: 12px }
+  input {
+    width: clamp(82px, 10vw, 136px); margin: 0; height: 40px; cursor: pointer;
+    appearance: none; -webkit-appearance: none; border-radius: 3px;
+    background: linear-gradient(90deg, white var(--fill), #fff5 var(--fill)) no-repeat center / 100% 3px;
+  }
+  input::-webkit-slider-thumb {
+    appearance: none; width: 14px; height: 14px; border-radius: 100%; background: white;
+    box-shadow: 0 1px 4px #0a21366b; transition: transform .12s;
+  }
+  input:active::-webkit-slider-thumb { transform: scale(1.15) }
+  input::-moz-range-thumb { width: 14px; height: 14px; border: none; border-radius: 100%; background: white }
+  button {
+    display: grid; place-items: center; color: inherit; border: 0; padding: 0; cursor: pointer;
+    background: transparent; width: 39px; height: 39px; border-radius: 50%; margin-left: -9px;
+  }
+  button:hover { background: #ffffff1c }
+  button:focus-visible, input:focus-visible { outline: 2px solid white; outline-offset: 1px }
+  .divider { background: #ffffff4d; height: 20px; width: 1px }
+  .play, .paused .pause { display: none }
+  .paused .play { display: block }
+  #error { position: fixed; inset: 35% 8% auto; text-align: center; font-size: 18px }
+  @media (max-width: 580px) {
+    .controls { right: 50%; transform: translateX(50%); gap: 12px; height: 48px }
+    input { width: clamp(70px, 28vw, 122px) }
+  }
+  @media (max-height: 520px) {
+    .controls {
+      height: 42px; gap: 11px; bottom: max(8px, env(safe-area-inset-bottom));
+      padding-left: 14px; padding-right: 2px;
+    }
+    input { width: 82px }
+  }
+</style>
+</head>
+<body>
+<canvas id="scene" aria-label="A United States flag flying from a silver pole. Drag across the fabric to move it.">
+  This simulation requires a browser with WebGL 2.
+</canvas>
+<div class="controls" role="group" aria-label="Simulation controls">
+  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true">
+    <path d="M2.5 8h9a2.8 2.8 0 1 0-2.8-2.8M2 12h17a2.7 2.7 0 1 0-2.7-2.7M5 16h9a2.8 2.8 0 1 1-2.8 2.8"/>
+  </svg>
+  <input id="wind" aria-label="Wind speed" type="range" min="0" max="35" value="18" step="1">
+  <output for="wind"><b id="speed">18</b> <span>mph</span></output>
+  <div class="divider"></div>
+  <button id="toggle" aria-label="Pause simulation" title="Pause (Space)">
+    <svg class="pause" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3" y="2" width="3.4" height="12" rx="1"/><rect x="9.6" y="2" width="3.4" height="12" rx="1"/></svg>
+    <svg class="play" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3.5 2.4a1 1 0 0 1 1.52-.86l9 5.6a1 1 0 0 1 0 1.72l-9 5.6a1 1 0 0 1-1.52-.86z"/></svg>
+  </button>
+</div>
+<p id="error" hidden></p>
+<script>
+'use strict';
+(() => {
+const canvas = document.getElementById('scene');
+const wind = document.getElementById('wind');
+const toggle = document.getElementById('toggle');
+const gl = canvas.getContext('webgl2', {alpha:false, antialias:true, powerPreference:'high-performance'});
+function fail(message) {
+  document.querySelector('.controls').style.display = 'none';
+  document.getElementById('error').hidden = false;
+  document.getElementById('error').textContent = message;
+  throw new Error(message);
+}
+if (!gl) fail('WebGL 2 is unavailable. Enable hardware acceleration to run the cloth simulation.');
+
+const {sin, cos, sqrt, abs, min, max, PI} = Math;
+const clamp = (a, lo, hi) => max(lo, min(hi, a));
+const mix = (a, b, t) => a + (b - a) * t;
+let seed = 82116;
+function random() {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  return seed / 4294967296;
+}
+
+// Physical coordinates are metres. +Y is up and +Z faces the viewer.
+// The material coordinates and the rest lengths share the same 1.9:1 rectangle.
+const H = 1.5, L = H * 1.9, NX = 76, NY = 40, COLS = NX + 1;
+const count = COLS * (NY + 1), cell = L / NX, dt = 1 / 120;
+const p = new Float32Array(count * 3), old = new Float32Array(p.length);
+const inverseMass = new Float32Array(count);
+const poleX = -.115;
+let sag=0, slack=0;
+let time = 0, windSpeed = 18, targetWind = 18, travel = 0;
+const pointer = {active:false, x:0, y:0, vx:0, vy:0, push:0};
+const camera = new Float32Array(16);
+
+// Distance springs solved as positional constraints. Alternating the sweep
+// direction prevents a preferred diagonal and keeps the light fly hem supple.
+const edges = [], longEdges = [];
+function spring(a,b,k) {
+  const ma = inverseMass[a], mb = inverseMass[b];
+  if (ma + mb === 0) return;
+  const length = cell * Math.hypot(a % COLS - b % COLS, Math.floor(a / COLS) - Math.floor(b / COLS));
+  (k>0 ? edges : longEdges).push(a*3, b*3, length, abs(k)*ma/(ma+mb), abs(k)*mb/(ma+mb));
+}
+for (let j=0; j<=NY; j++) for (let i=0; i<=NX; i++) {
+  const n = j*COLS+i;
+  inverseMass[n] = i === 0 ? 0 : (i === NX || !j || j === NY ? .83 : 1);
+  p[3*n] = i*cell;
+  p[3*n+1] = H/2 - j*cell;
+  p[3*n+2] = i ? (random() - .5)*.002 : 0;
+  if (i) spring(n,n-1,1.28);                       // warp
+  if (j) spring(n,n-COLS,1.18);                    // weft
+  if (i && j) {
+    spring(n,n-COLS-1,.94);                       // bias, both directions
+    spring(n-1,n-COLS,.94);
+  }
+  if (i>1) spring(n,n-2,.44);                     // bending across two cells
+  if (j>1) spring(n,n-2*COLS,.44);
+  // Longer, tension-only links propagate tension faster. Leaving them
+  // slack in compression allows smooth folds with a low iteration count.
+  if (i>=2 && i<13) spring(n,n-i,-.92);
+  if (i>=5) spring(n,n-5,-.93);
+  if (i>=13) spring(n,n-13,-.72);
+  if (j>=5) spring(n,n-5*COLS,-.74);
+}
+old.set(p);
+const links = new Float32Array(edges), longLinks = new Float32Array(longEdges);
+longEdges.length=0;
+edges.length = 0;
+function solve(reverse) {
+  const inc = reverse ? -5 : 5;
+  for (let s=reverse ? links.length-5 : 0; s>=0 && s<links.length; s+=inc) {
+    const a=links[s], b=links[s+1];
+    const x=p[b]-p[a], y=p[b+1]-p[a+1], z=p[b+2]-p[a+2];
+    const f = 1 - links[s+2] / sqrt(x*x+y*y+z*z+1e-14);
+    const da=f*links[s+3], db=f*links[s+4];
+    p[a]+=da*x; p[a+1]+=da*y; p[a+2]+=da*z;
+    p[b]-=db*x; p[b+1]-=db*y; p[b+2]-=db*z;
+  }
+}
+
+function limitStretch() {
+  for (let s=0; s<longLinks.length; s+=5) {
+    const a=longLinks[s], b=longLinks[s+1], limit=longLinks[s+2];
+    const x=p[b]-p[a], y=p[b+1]-p[a+1], z=p[b+2]-p[a+2];
+    const d2=x*x+y*y+z*z;
+    if (d2<=limit*limit) continue;
+    const f=1-limit/sqrt(d2);
+    const da=f*longLinks[s+3], db=f*longLinks[s+4];
+    p[a]+=da*x; p[a+1]+=da*y; p[a+2]+=da*z;
+    p[b]-=db*x; p[b+1]-=db*y; p[b+2]-=db*z;
+  }
+}
+
+// A field of smoothly interpolated random eddies, sampled at several scales.
+// The wind advects the field, while each octave evolves at a different rate.
+const field = Float32Array.from({length:256*256}, () => 2*random()-1);
+function noise(x,y) {
+  const i=Math.floor(x), j=Math.floor(y), a=(j&255)*256, b=((j+1)&255)*256;
+  let u=x-i, v=y-j;
+  u*=u*(3-2*u); v*=v*(3-2*v);
+  const l=i&255, r=(i+1)&255;
+  return mix(mix(field[a+l],field[a+r],u), mix(field[b+l],field[b+r],u), v);
+}
+const next = new Float32Array(p.length);
+function step() {
+  time += dt;
+  windSpeed += (targetWind-windSpeed) * .026;
+  const gust = 1 + .23*noise(time*.69,33.1) + .12*noise(1.57*time,42.7) + .06*noise(3.14*time,6);
+  const speed = windSpeed * .44704 * gust;
+  travel += dt * speed;
+  const crosswind = .11*noise(time*1.27,4.2);
+  const lift = .055*noise(time*1.51, 20.2);
+  // Coherent, shedding vortices in the pole wake carry energy along
+  // the warp. The changing phase and skew keep gusts out of lockstep.
+  const phase=travel*2.63+1.5*noise(.73*time,14.7);
+  const skew=1.6*noise(time*1.3,89.3);
+  const drag = Math.exp(-dt * (1.4+.13*speed));
+  const gravity = 2.65;
+  const R=3*COLS;
+  for (let j=0; j<=NY; j++) for (let i=1; i<=NX; i++) {
+    const n=j*COLS+i, k=3*n, x=p[k], y=p[k+1], z=p[k+2];
+    const r=i<NX?k+3:k, l=k-3, a=j?k-R:k, b=j<NY?k+R:k;
+    const ax=p[r]-p[l], ay=p[r+1]-p[l+1], az=p[r+2]-p[l+2];
+    const bx=p[a]-p[b], by=p[a+1]-p[b+1], bz=p[a+2]-p[b+2];
+    let nx=ay*bz-az*by, ny=az*bx-ax*bz, nz=ax*by-ay*bx;
+    const invLength = 1/sqrt(nx*nx+ny*ny+nz*nz+1e-16);
+    nx*=invLength; ny*=invLength; nz*=invLength;
+
+    // Air velocity relative to this patch. Pressure acts along its normal
+    // from either side, while skin drag carries the cloth downwind.
+    const vx=(x-old[k])/dt, vy=(y-old[k+1])/dt, vz=(z-old[k+2])/dt;
+    const broad = noise(2.22*x-1.25*travel+.32*y,.6*y+.53*time+16);
+    const eddy = noise(3.72*x-2.26*travel-.64*y,1.7*y-.68*time-21);
+    const fine = noise(6.3*x-3.85*travel+y,4.5*y+time+37);
+    const flutter = .84 + .36*(i/NX)**3;
+    const wake=sin(phase-5.85*x+skew*y+.7*broad)*(.56-.125*x);
+    const wx=speed*(1+.12*eddy+.085*broad) - vx;
+    const wy=speed*(lift+.085*eddy+.065*fine) - vy;
+    const wz=speed*(crosswind+wake+flutter*(.45*broad+.25*eddy+.10*fine)) - vz;
+    const vn=wx*nx+wy*ny+wz*nz;
+    // Implicit drag along the normal bounds acceleration in strong gusts.
+    const rate=3.55*abs(vn);
+    const pressure = rate*vn/(1+dt*rate);
+    const friction = .082*sqrt(wx*wx+wy*wy+wz*wz);
+    const m=inverseMass[n];
+    let fx=m*(pressure*nx+friction*wx);
+    let fy=m*(pressure*ny+friction*wy)-gravity;
+    let fz=m*(pressure*nz+friction*wz);
+    if (pointer.active) {
+      // Project particles into the pointer's plane so even a curled corner
+      // can be caught. A soft falloff distributes the impulse to its neighbors.
+      const iw=1/(camera[3]*x+camera[7]*y+camera[11]*z+camera[15]);
+      const dx=((camera[0]*x+camera[4]*y+camera[8]*z+camera[12])*iw-pointer.x)*canvas.width/canvas.height;
+      const dy=(camera[1]*x+camera[5]*y+camera[9]*z+camera[13])*iw-pointer.y;
+      const d=max(0,1-(dx*dx+dy*dy)*10);
+      fx+=pointer.vx*d*d; fy+=pointer.vy*d*d; fz+=pointer.push*d*d;
+    }
+    // Damped Verlet. Read every normal from the same snapshot before
+    // swapping positions. The pinned column is excluded from integration.
+    next[k]   = x + dt*(drag*vx + dt*fx);
+    next[k+1] = y + dt*(drag*vy + dt*fy);
+    next[k+2] = z + dt*(drag*vz + dt*fz);
+  }
+  old.set(p);
+  for (let j=0; j<=NY; j++) {
+    const start=j*R;
+    for (let k=start+3; k<start+R; k++) p[k]=next[k];
+  }
+  for (let pass=0; pass<5; pass++) { limitStretch(); solve(pass&1); }
+  // In a sharp snap, a single cell may receive most of the load. Limit
+  // residual warp strain, walking from the pinned edge toward the fly.
+  const limit=cell*1.095;
+  for(let j=0;j<=NY;j++) for(let k=j*R+3;k<(j+1)*R;k+=3) {
+    const dx=p[k]-p[k-3], dy=p[k+1]-p[k-2], dz=p[k+2]-p[k-1];
+    const d2=dx*dx+dy*dy+dz*dz;
+    if(d2>limit*limit){
+      const f=1-limit/sqrt(d2);
+      p[k]-=dx*f; p[k+1]-=dy*f; p[k+2]-=dz*f;
+    }
+  }
+  // Keep the cloth out of the pole as the wind dies away.
+  for (let k=0; k<p.length; k+=3) {
+    const dx=p[k]-poleX, z=p[k+2], d2=dx*dx+z*z;
+    if (d2<.052*.052) {
+      const scale=.052/sqrt(d2+1e-15);
+      p[k]=poleX+dx*scale; p[k+2]=z*scale;
+    }
+  }
+  // Ease the framing down and toward the pole in light air. The camera
+  // stays put during ordinary flutter, reacting only to a sustained drop.
+  let low=0, right=0;
+  for(let k=3*NX;k<p.length;k+=3*COLS){
+    low=min(low,p[k+1]+.34*p[k+2]);
+    right=max(right,p[k]+.17*p[k+2]);
+  }
+  const calm=clamp((13-windSpeed)/12,0,1);
+  const drop=max(calm*.81,clamp((-low-1.17)/1.17,0,1));
+  sag+=((drop*drop*(3-2*drop))-sag)*(drop>sag?.052:.015);
+  const hanging=clamp((2.05-right)/1.61,0,1);
+  slack+=(hanging-slack)*(hanging>slack?.015:.12);
+  pointer.vx*=.87; pointer.vy*=.87; pointer.push*=.92;
+}
+
+// Matrices are column-major. The same transform projects the draw mesh
+// and the pointer hit tests, including when the canvas changes aspect.
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const norm=a=>{ const s=1/Math.hypot(...a); return a.map(x=>s*x); };
+const sun=norm([-.93,.60,.46]);
+const lightX=norm(cross([0,1,0],sun)), lightY=cross(sun,lightX);
+const light=new Float32Array(16);
+const eye=[0,0,0];
+function row(matrix,i,axis,origin,scale,offset=0) {
+  for (let c=0;c<3;c++) matrix[i+4*c]=axis[c]*scale;
+  matrix[i+12]=offset-dot(axis,origin)*scale;
+}
+row(light,0,lightX,[1.20,0,0],1/2.0);
+row(light,1,lightY,[1.20,-.23,0],1/2.1);
+row(light,2,sun,[1.20,0,0],-1/4.5);
+light[15]=1;
+function setCamera() {
+  const aspect=canvas.width/canvas.height;
+  const center=[1.22-.98*slack, -.095-.84*sag, 0], distance=6.6+3*sag;
+  const back=norm([-.17,-.39,1]), right=norm(cross([0,1,0],back)), up=cross(back,right);
+  // Reserve more of the lower edge for the controls on short displays.
+  const compact=clamp((600-canvas.clientHeight)/260,0,1);
+  const viewWidth=(aspect<1 ? 3.68 : 3.82)-1.54*slack;
+  const height=max(2.66+2.17*sag,viewWidth/aspect)*(1+.105*compact);
+  const focal=2*distance/height;
+  for (let i=0;i<3;i++) eye[i]=center[i]+back[i]*distance;
+  const near=1, far=25;
+  row(camera,0,right,eye,focal/aspect);
+  row(camera,1,up,eye,focal);
+  row(camera,2,back,eye,(far+near)/(near-far),2*far*near/(near-far));
+  row(camera,3,back,eye,-1);
+  // Shift the optical center without rotating the pole.
+  const shift=.086*compact+.12*clamp(1-aspect,0,1);
+  for(let i=0;i<16;i+=4) camera[i+1]+=shift*camera[i+3];
+}
+
+function program(vertex,fragment) {
+  const prog=gl.createProgram();
+  for(const [type,src] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]) {
+    const sh=gl.createShader(type);
+    gl.shaderSource(sh,'#version 300 es\nprecision highp float;\n'+src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh,gl.COMPILE_STATUS)) fail(gl.getShaderInfoLog(sh));
+    gl.attachShader(prog,sh);
+    gl.deleteShader(sh);
+  }
+  gl.linkProgram(prog);
+  if(!gl.getProgramParameter(prog,gl.LINK_STATUS)) fail(gl.getProgramInfoLog(prog));
+  const uniforms={};
+  for(let i=0;i<gl.getProgramParameter(prog,gl.ACTIVE_UNIFORMS);i++) {
+    const name=gl.getActiveUniform(prog,i).name;
+    uniforms[name]=gl.getUniformLocation(prog,name);
+  }
+  return {prog, ...uniforms};
+}
+
+const tex=gl.TEXTURE_2D;
+function texture(unit,wrap,filter) {
+  const handle=gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0+unit);
+  gl.bindTexture(tex,handle);
+  gl.texParameteri(tex,gl.TEXTURE_MIN_FILTER,filter);
+  gl.texParameteri(tex,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(tex,gl.TEXTURE_WRAP_S,wrap);
+  gl.texParameteri(tex,gl.TEXTURE_WRAP_T,wrap);
+  return handle;
+}
+// Each noise texel stores the random values for two consecutive depth
+// slices. Trilinear volume noise then needs just a single bilinear fetch.
+const noiseTexture=texture(0,gl.REPEAT,gl.LINEAR);
+const bytes=new Uint8Array(256*256*2);
+for(let i=0;i<65536;i++) {
+  const j=(((i>>8)+89)&255)*256+((i+37)&255);
+  bytes[2*i]=(field[i]+1)*127.5;
+  bytes[2*i+1]=(field[j]+1)*127.5;
+}
+gl.texImage2D(tex,0,gl.RG8,256,256,0,gl.RG,gl.UNSIGNED_BYTE,bytes);
+
+const quad=`
+out vec2 uv;
+void main(){
+  uv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
+  gl_Position=vec4(2.*uv-1.,0.,1.);
+}`;
+const skyProgram=program(quad,`
+in vec2 uv;
+out vec4 color;
+uniform sampler2D randomTex;
+uniform float aspect;
+float noise3(vec3 p) {
+  vec3 i=floor(p), f=fract(p);
+  f=f*f*(3.-2.*f);
+  vec2 rg=texture(randomTex,(i.xy+vec2(37.,89.)*i.z+f.xy+.5)/256.).rg;
+  return mix(rg.r,rg.g,f.z);
+}
+float cumulus(vec3 p) {
+  float n=.52*noise3(p);
+  p=p*2.03+17.4; n+=.26*noise3(p);
+  p=p*2.04-32.6; n+=.13*noise3(p);
+  p=p*2.01+21.7; n+=.06*noise3(p);
+  p=p*2.02+1.3; n+=.051*noise3(p);
+  p=p*2.04; n+=.032*noise3(p);
+  return n+.016*noise3(p*1.95)-.035;
+}
+float density(vec3 p) {
+  return cumulus(p)-.456-.119*p.y-.07*max(0.,-p.y-1.6);
+}
+float cirrus(vec2 p){
+  p.y+=.35*noise3(vec3(p*.74,9.1));
+  float f=0., a=.5;
+  for(int i=0;i<6;i++){
+    f+=a*noise3(vec3(p,6.3));
+    p=mat2(1.96,.34,-.34,1.96)*p+5.3;
+    a*=.53;
+  }
+  return f;
+}
+void main(){
+  vec2 p=vec2((uv.x-.5)*aspect,uv.y);
+  float h=clamp(p.y*.88+.11+min(p.x,.86)*.085,0.,1.);
+  vec3 sky=mix(vec3(.81,.908,.985),vec3(.153,.424,.745),pow(h,.77));
+  sky+=vec3(.052,.04,.025)*pow(max(0.,1.-.55*length(p-vec2(-.92,.82))),2.);
+  float wisps=cirrus(vec2(2.7*p.x,10.*p.y-2.6*p.x)+vec2(12.,16.));
+  sky+=vec3(.95,.97,1.)*smoothstep(.42,.86,wisps)*.083;
+  // Front-to-back integration through a distant layer of sunlit clouds.
+  if(uv.y<.58){
+    vec3 c=vec3(0.);
+    float through=1.;
+    vec2 xy=vec2(p.x*6.7+18.,(p.y-.07)*7.5+.68-abs(p.x)*.64);
+    for(int i=0;i<32;i++){
+      float d=float(i)*.125;
+      vec3 q=vec3(xy+vec2(0.,.04*d),d+3.5);
+      float f=density(q);
+      if(f>0.){
+        float a=clamp(f*3.85,0.,1.);
+        float light=clamp(.49+3.6*(f-density(q+vec3(-.27,.36,-.12))),.0,1.);
+        vec3 radiance=mix(vec3(.57,.68,.815),vec3(1.07,1.062,1.042),light);
+        c+=through*a*radiance;
+        through*=1.-a;
+        if (through<.012) break;
+      }
+    }
+    sky=mix(sky,c+through*sky,.82*(1.-smoothstep(.30,.58,uv.y)));
+  }
+  color=vec4(sky,1.);
+}`);
+const background=program(quad,`
+in vec2 uv;
+uniform sampler2D sky;
+out vec4 color;
+void main(){
+  float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))))-.5;
+  color=vec4(texture(sky,uv).rgb+grain*.006,1.);
+}`);
+// The sky is independent of the cloth, so render it only on resize.
+const skyTexture=texture(1,gl.CLAMP_TO_EDGE,gl.LINEAR);
+const skyBuffer=gl.createFramebuffer();
+function renderSky() {
+  const scale=min(1,1800/max(canvas.width,canvas.height));
+  const w=max(1,Math.round(canvas.width*scale)),h=max(1,Math.round(canvas.height*scale));
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(tex,skyTexture);
+  gl.texImage2D(tex,0,gl.RGBA8,w,h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,skyBuffer);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,tex,skyTexture,0);
+  gl.disable(gl.DEPTH_TEST);
+  gl.viewport(0,0,w,h);
+  gl.useProgram(skyProgram.prog);
+  gl.uniform1i(skyProgram.randomTex,0);
+  gl.uniform1f(skyProgram.aspect,w/h);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+}
+
+// Dynamic depth map for folds shadowing adjacent fabric.
+const depthSize=1536;
+const depthTex=texture(2,gl.CLAMP_TO_EDGE,gl.LINEAR);
+gl.texImage2D(tex,0,gl.DEPTH_COMPONENT24,depthSize,depthSize,0,gl.DEPTH_COMPONENT,gl.UNSIGNED_INT,null);
+gl.texParameteri(tex,gl.TEXTURE_COMPARE_MODE,gl.COMPARE_REF_TO_TEXTURE);
+gl.texParameteri(tex,gl.TEXTURE_COMPARE_FUNC,gl.LEQUAL);
+const shadows=gl.createFramebuffer();
+gl.bindFramebuffer(gl.FRAMEBUFFER,shadows);
+gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,tex,depthTex,0);
+gl.drawBuffers([gl.NONE]);
+gl.readBuffer(gl.NONE);
+gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+const depthProgram=program(`
+layout(location=0) in vec3 position;
+uniform mat4 light;
+void main(){ gl_Position=light*vec4(position,1.); }`,`void main(){}`);
+
+const surfaceVertex=`
+layout(location=0) in vec3 position;
+layout(location=1) in vec3 normal;
+layout(location=2) in vec2 param;
+layout(location=3) in float detail;
+uniform mat4 camera;
+out vec3 pos, N;
+out vec2 uv;
+out float extra;
+void main(){
+  pos=position;
+  uv=param;
+  N=normal;
+  extra=detail;
+  gl_Position=camera*vec4(position,1.);
+}`;
+const common=`
+in vec3 pos,N;
+in vec2 uv;
+in float extra;
+uniform vec3 sun,eye;
+uniform sampler2D randomTex;
+uniform highp sampler2DShadow shadow;
+uniform mat4 light;
+out vec4 color;
+float sat(float f){return clamp(f,0.,1.);}
+float sq(float x){return x*x;}
+float grain(vec2 p){return texture(randomTex,p/256.).r-.5;}
+float visibility(vec3 n){
+  vec3 coord=(light*vec4(pos+.0045*n,1.)).xyz*.5+.5;
+  if (max(abs(coord.x-.5),abs(coord.y-.5))>.495) return 1.;
+  coord.z-=.00034;
+  float f=0.;
+  for(int i=-1;i<=1;i++) for(int j=-1;j<=1;j++)
+    f+=texture(shadow,coord+vec3(vec2(i,j)*.00098,0.));
+  return f/9.;
+}
+`;
+const clothProgram=program(surfaceVertex,common+`
+// Colors in sRGB, before the effect of lighting.
+// Old Glory Red #B31942, Old Glory Blue #0A3161, white #FFFFFF.
+const vec3 RED=vec3(179.,25.,66.)/255.;
+const vec3 BLUE=vec3(10.,49.,97.)/255.;
+const vec3 WHITE=vec3(1.);
+const float unionH=7./13., unionW=1.9*.4;
+const vec2 pitch=vec2(unionW/12.,unionH/10.);
+const float radius=.0616/2.;
+
+// Signed distance to the nearest star. Fold a 72 degree sector onto
+// the line joining an outer tip to the inset vertex of a pentagram.
+float star(vec2 p) {
+  float angle=abs(mod(atan(p.x,p.y+.0000001)+.62831853,1.25663706)-.62831853);
+  vec2 d=length(p)*vec2(sin(angle),cos(angle))-vec2(0.,radius);
+  vec2 e=radius*vec2(.22451399,-.690983);
+  vec2 q=d-e*sat(dot(d,e)/dot(e,e));
+  return length(q)*sign(q.y*e.x-q.x*e.y);
+}
+float stars(vec2 p) {
+  vec2 grid=p/pitch;
+  vec2 six=clamp(floor(grid*.5)*2.+1.,vec2(1),vec2(11,9));
+  vec2 five=clamp(floor(grid*.5+.5)*2.,vec2(2),vec2(10,8));
+  vec2 d=(six-grid)*pitch, e=(five-grid)*pitch;
+  return star(dot(d,d)<dot(e,e)?d:e);
+}
+float line(float d,float w,float aa) {return 1.-smoothstep(w-aa,w+aa,abs(d));}
+void main(){
+  vec2 st=uv*vec2(1.9,1.);
+  vec2 width=max(vec2(.00001),fwidth(st)*.53);
+  float stripe=st.y*13.;
+  float band=(fract(stripe+.5)-.5)/13.;
+  float red=smoothstep(-width.y,width.y,(abs(fract(stripe*.5-.25)-.5)-.25)*2./13.);
+  float canton=(1.-smoothstep(unionW-width.x,unionW+width.x,st.x))*
+               (1.-smoothstep(unionH-width.y,unionH+width.y,st.y));
+  vec3 albedo=mix(mix(WHITE,RED,red),BLUE,canton);
+  float embroidery=0., starEdge=0.;
+  if(canton>0.) {
+    float sd=stars(st);
+    float aa=max(width.x,width.y);
+    embroidery=1.-smoothstep(-aa,aa,sd);
+    starEdge=line(sd,.00073,aa);
+    albedo=mix(albedo,WHITE,embroidery);
+  }
+
+  // A lapped seam at each stripe, double-turned hems at top and bottom,
+  // four parallel rows of lockstitch at the fly and a raised star border.
+  float rim=min(st.y,1.-st.y), fly=1.9-st.x;
+  float seam=mix(band,.08,canton);
+  if(abs(st.y-unionH)<.015) seam=band;
+  if(rim<.022) seam=rim-.011;
+  float upright=st.y<unionH ? min(abs(st.x-unionW),abs(fly-.029)) : abs(fly-.029);
+  float join=line(seam,.00073,width.y)+line(upright,.00078,width.x);
+  float ridge=line(seam-.002,.0013,width.y)+line(upright-.002,.001,width.x);
+  float stitches=line(seam-.0035,.00045,width.y)*(.64+.36*sin(st.x*1570.));
+  stitches+=step(fly,.031)*line(mod(fly,.0075)-.00375,.00046,width.x)*(.7+.3*sin(st.y*1570.));
+
+  // Cotton yarn, small puckers around stitched seams and subtle color slubs.
+  float yarn=grain(st*vec2(1140.,1050.));
+  float thread=grain(st*vec2(128.,812.)) + grain(st*vec2(680.,70.));
+  float weave=sin(3300.*st.y)*sin(3200.*st.x)*sat(1.4-1200.*max(width.x,width.y));
+  float fibre=.079*yarn+.052*thread+.049*weave+.021*grain(st*136.);
+  fibre+=.016*grain(st*vec2(16.,477.))+.014*grain(st*vec2(400.,21.));
+  float pucker=grain(st*vec2(148.,45.))*exp(-abs(seam)*102.);
+  float surface=1.+fibre+.118*pucker-.225*join+.123*ridge-.13*starEdge-.16*stitches;
+  vec3 v=normalize(eye-pos), n=normalize(N);
+  if(dot(n,v)<0.) n=-n;
+  float nl=dot(n,sun), nv=sat(dot(n,v));
+  // Even in a cast shadow a thin fabric passes some of the skylight.
+  float lit=.18+.82*visibility(nl<0.?-n:n);
+  float ao=1.-.47*sat(extra*sign(dot(N,v)));
+  vec3 sky=mix(vec3(.16,.145,.135),vec3(.452,.552,.73),sat(.5+.5*n.y));
+  vec3 direct=vec3(1.53,1.40,1.19)*lit*max(0.,nl);
+  vec3 transmitted=vec3(.93,.73,.53)*lit*max(0.,-nl);
+  vec3 diffuse=sky*ao+direct+transmitted;
+  // Cloth fibers scatter more strongly at grazing view angles.
+  float sheen=pow(1.-nv,3.)*(.055+.13*lit);
+  float glint=pow(sat(dot(n,normalize(sun+v))),18.)*.022*lit;
+  vec3 radiance=pow(albedo,vec3(2.2))*diffuse*surface;
+  radiance+=vec3(sheen+glint)*(.80+fibre)+.021*albedo*lit*max(nl,0.);
+  vec3 rgb=pow(max(vec3(0.),radiance),vec3(1./2.2));
+  rgb=mix(rgb,1.-.18*exp((.82-rgb)/.18),step(.82,rgb));
+  color=vec4(rgb*(1.+.5*fibre-.095*join+.072*ridge),1.);
+}`);
+
+// A simple outdoor reflection field supplies sky, treeline, warm ground,
+// the sun and a hint of the reflected flag on the turned metalwork.
+const hardwareProgram=program(surfaceVertex,common+`
+void main(){
+  vec3 n=normalize(N), v=normalize(eye-pos), r=reflect(-v,n);
+  float nl=dot(n,sun);
+  float diff=sat(nl);
+  float spec=sat(dot(r,sun));
+  vec3 rgb;
+  if(extra<1.5){
+    float gold=step(.5,extra);
+    float angle=atan(r.x,r.z);
+    float trees=.077*grain(vec2(angle*7.,.5))+.024*grain(vec2(angle*18.,.25));
+    float horizon=r.y+.005-trees*gold;
+    float rough=mix(.46,.115,gold);
+    vec3 dome=mix(vec3(1.,.982,.91),vec3(.48,.64,.90),pow(sat(r.y),.54));
+    float clouds=grain(r.xz*2.)+.28*grain(r.xz*5.);
+    dome+=smoothstep(.05,.41,clouds)*.32;
+    vec3 earth=mix(vec3(.175,.14,.105),vec3(.77,.69,.58),smoothstep(.045,.77,-horizon));
+    vec3 env=mix(earth,dome,smoothstep(-rough,rough,horizon));
+    env+=.025*grain(vec2(angle*7.,5.));
+    float edge=sq(1.-sat(dot(n,v)));
+    float highlight=exp(-sq((r.x+.86)*6.))*smoothstep(-.15,.6,r.z);
+    float polish=exp(-sq((r.x-.88)*8.))*smoothstep(-.6,.6,r.z);
+    if(gold<.5){
+      env=mix(env,vec3(.39,.435,.49),.54);
+      env+=vec3(.46,.45,.39)*highlight+vec3(.28,.29,.33)*polish;
+      env-=vec3(.30,.3,.28)*exp(-sq((r.x-.48)*2.9))*max(0.,r.z);
+      env+=vec3(.16,.055,.035)*smoothstep(.86,1.,r.x)*exp(-sq(pos.y));
+      env+=.045*grain(vec2(uv.x*145.,uv.y*1.8));
+    }
+    vec3 tint=mix(vec3(.99,1.,1.02),vec3(1.34,.872,.248),gold);
+    rgb=(env+.121*diff+.13*edge)*tint;
+    if(gold>.5){
+      rgb+=vec3(.42,.32,.25)*exp(-sq((r.x+.6)*4.))*smoothstep(.1,.75,r.z);
+      rgb-=vec3(.23,.21,.077)*smoothstep(.1,.78,r.x);
+      rgb+=vec3(.22,.16,.06)*exp(-sq((r.y+.63)*5.));
+      float base=exp(-sq(r.x*4.7))*smoothstep(.53,.95,-r.y);
+      rgb=mix(rgb,vec3(.26,.13,.035),base*.9);
+      rgb+=vec3(.395,.302,.15)*exp(-sq((r.x+.22)*10.))*smoothstep(.26,.8,-r.y);
+      rgb+=vec3(.24,.13,.035)*exp(-sq((r.y+.23)*6.))*(.5+.5*sin(angle*9.));
+      rgb+=vec3(.5,.38,.2)*exp(-sq((r.x+.91)*9.))*smoothstep(-.6,.3,r.y);
+    }
+    rgb+=vec3(1.,.92,.76)*(pow(spec,26.)*.58+pow(spec,185.)*2.9);
+    rgb*=.96+.04*visibility(n);
+  } else if(extra<2.5) {
+    // Braided halyard
+    float braid=sin(uv.x*31.416+uv.y*1480.);
+    rgb=vec3(.82,.8,.74)*(.62+.55*diff+.074*braid+.075*grain(uv*1200.));
+  } else if(extra<3.5) {
+    // Reinforced heading (outside the 19:10 field).
+    float edge=min(uv.x,1.-uv.x);
+    float stitch=(1.-smoothstep(.0,.02,abs(edge-.108)))*(.5+.5*cos(uv.y*2080.));
+    float wear=.075*grain(vec2(uv.x*42.,uv.y*1140.));
+    float seam=1.-smoothstep(.0,.055,edge);
+    float ao=1.-.24*exp(-sq((uv.x-.48)*2.9)-sq((min(uv.y,1.-uv.y)-.022)*40.));
+    rgb=vec3(.95,.927,.86)*(.95-.18*seam-.16*stitch+wear)*ao;
+  } else rgb=vec3(.115,.092,.067);
+  color=vec4(rgb,1.);
+}`);
+
+// A vertex holds XYZ, smooth normal, material UV and one scalar (either
+// curvature on the cloth, or the hardware material index).
+function mesh(data,indices,dynamic=false) {
+  const vao=gl.createVertexArray(), buffer=gl.createBuffer();
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+  gl.bufferData(gl.ARRAY_BUFFER,data,dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+  let offset=0;
+  [3,3,2,1].forEach((size,i)=>{
+    gl.enableVertexAttribArray(i);
+    gl.vertexAttribPointer(i,size,gl.FLOAT,false,36,offset);
+    offset+=4*size;
+  });
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint16Array(indices),gl.STATIC_DRAW);
+  gl.bindVertexArray(null);
+  return {vao,buffer,length:indices.length};
+}
+function gridIndices(list,start,w,h) {
+  for(let j=0;j<h;j++) for(let i=0;i<w;i++){
+    const a=start+j*(w+1)+i, b=a+w+1;
+    list.push(a,b,a+1,a+1,b,b+1);
+  }
+}
+
+function buildPole() {
+  const vertices=[], triangles=[];
+  const metal=0, gold=1, rope=2, heading=3, dark=4;
+  // Turn a profile on the vertical axis, with crisp machined bevels.
+  function turn(cx,cz,profile,material,segments=48,sphereY=null) {
+    for(let t=1;t<profile.length;t++) {
+      const [y0,r0]=profile[t-1], [y1,r1]=profile[t];
+      const base=vertices.length/9;
+      for(const [y,r] of [[y0,r0],[y1,r1]]) for(let i=0;i<=segments;i++) {
+        const a=i/segments*2*PI, c=cos(a), s=sin(a);
+        const normal=sphereY===null?norm([c*(y1-y0),r0-r1,s*(y1-y0)]):norm([r*c,y-sphereY,r*s]);
+        vertices.push(cx+r*c,y,cz+r*s,...normal,i/segments,y,material);
+      }
+      gridIndices(triangles,base,segments,1);
+    }
+  }
+  turn(poleX,0,[[-10,.082],[.827,.037],[.832,.038],[.834,.044],[.837,.045],
+    [.845,.045],[.848,.041],[.854,.042],[.859,.048],[.891,.048],[.893,.049],
+    [.896,.05],[.900,.05],[.904,.044],[.910,.029],[.913,.017]],metal);
+  turn(poleX,0,[[.911,.009],[.912,.021],[.916,.022],[.919,.015],[.94,.012],
+    [.942,.023],[.947,.026],[.951,.022]],gold);
+  const ball=[];
+  for(let i=0;i<=44;i++){
+    const a=PI*(i/44-.5);
+    ball.push([1.026+.083*sin(a),.083*cos(a)]);
+  }
+  turn(poleX,0,ball,gold,72,1.026);
+
+  // Loops and eyelets in a plane normal to Z.
+  function ring(x,y,z,rx,ry,depth,thickness,material) {
+    const base=vertices.length/9;
+    for(let i=0;i<=48;i++) for(let j=0;j<=12;j++) {
+      const a=i*PI/24,b=j*PI/6;
+      const nx=cos(a)*cos(b),ny=sin(a)*cos(b),nz=sin(b);
+      vertices.push(x+rx*cos(a)+nx*thickness,y+ry*sin(a)+ny*thickness,
+        z+depth*sin(a)+nz*thickness,nx,ny,nz,i/48,j/12,material);
+    }
+    gridIndices(triangles,base,12,48);
+  }
+  for(const side of [-1,1]){
+    const x=poleX+side*.052;
+    turn(x,0,[[-8,.004],[.878,.004],[.884,.001]],rope,16);
+    ring(poleX+side*.045,.877,0,.01,.014,.003,.004,metal);
+  }
+  const start=vertices.length/9;
+  for(let v=0;v<=1;v++) for(let u=0;u<=1;u++){
+    vertices.push((u-1)*.045,H*(.5-v),.0001,0,0,1,u,v,heading);
+  }
+  gridIndices(triangles,start,1,1);
+  for (const y of [-.718,.718]) {
+    ring(-.023,y,.001,.004,.004,0,.004,dark);
+    ring(-.023,y,.002,.011,.011,.0005,.0046,gold);
+    ring(-.045,y,.001,.022,.008,.006,.0033,metal);
+    const x=poleX+.052;
+    turn(x,0,[[y-.025,.004],[y-.023,.007],[y-.01,.007],[y-.008,.005],
+      [y+.008,.005],[y+.011,.007],[y+.024,.007],[y+.026,.004]],metal,20);
+  }
+  return mesh(new Float32Array(vertices),triangles);
+}
+const pole=buildPole();
+
+// Refine the simulated grid with separable spline subdivision. This smooths
+// silhouettes and normals without inventing any motion or moving the pins.
+const W=2*NX+1, rows=2*NY+1, stride=9*W;
+const clothData=new Float32Array(W*rows*9), indices=[];
+gridIndices(indices,0,W-1,rows-1);
+const flag=mesh(clothData,indices,true);
+const temp=new Float32Array(W*(NY+1)*3);
+for(let j=0;j<rows;j++) for(let i=0;i<W;i++){
+  const k=(j*W+i)*9;
+  clothData[k+6]=i/(W-1);
+  clothData[k+7]=j/(rows-1);
+}
+function updateFlag() {
+  const a=clothData;
+  for(let j=0;j<=NY;j++) for(let i=0;i<=NX;i++){
+    const k=(j*COLS+i)*3, b=(j*W+2*i)*3;
+    for(let c=0;c<3;c++){
+      const mid=p[k+c];
+      temp[b+c]=(i===0 || i===NX)?mid:.25*(2*mid+p[k+c-3]+p[k+c+3]);
+      if(i<NX) temp[b+3+c]=.5*(mid+p[k+c+3]);
+    }
+  }
+  const s=3*W;
+  for(let j=0;j<=NY;j++) for(let i=0;i<W;i++){
+    const k=(j*W+i)*3, b=(2*j*W+i)*9;
+    for(let c=0;c<3;c++){
+      const mid=temp[k+c];
+      a[b+c]=(j===0 || j===NY)?mid:.25*(2*mid+temp[k+c-s]+temp[k+c+s]);
+      if(j<NY) a[b+stride+c]=.5*(mid+temp[k+c+s]);
+    }
+  }
+  for(let j=0;j<rows;j++) for(let i=0;i<W;i++) {
+    const k=(j*W+i)*9;
+    const l=i?k-9:k, r=i<W-1?k+9:k, t=j?k-stride:k,b=j<rows-1?k+stride:k;
+    const ax=a[r]-a[l], ay=a[r+1]-a[l+1], az=a[r+2]-a[l+2];
+    const bx=a[t]-a[b], by=a[t+1]-a[b+1], bz=a[t+2]-a[b+2];
+    const nx=ay*bz-az*by, ny=az*bx-ax*bz, nz=ax*by-ay*bx;
+    const inv=1/sqrt(nx*nx+ny*ny+nz*nz+1e-15);
+    a[k+3]=nx*inv; a[k+4]=ny*inv; a[k+5]=nz*inv;
+    // Approximate ambient occlusion from the surrounding fold curvature.
+    const h=k-9*min(9,i), f=k+9*min(9,W-i-1);
+    const u=k-stride*min(9,j), d=k+stride*min(9,rows-j-1);
+    const x=a[h]+a[f]+a[u]+a[d]-4*a[k];
+    const y=a[h+1]+a[f+1]+a[u+1]+a[d+1]-4*a[k+1];
+    const z=a[h+2]+a[f+2]+a[u+2]+a[d+2]-4*a[k+2];
+    a[k+8]=(nx*x+ny*y+nz*z)*inv*4.5;
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER,flag.buffer);
+  gl.bufferSubData(gl.ARRAY_BUFFER,0,clothData);
+}
+function draw(object) {
+  gl.bindVertexArray(object.vao);
+  gl.drawElements(gl.TRIANGLES,object.length,gl.UNSIGNED_SHORT,0);
+}
+function surface(shader,object) {
+  gl.useProgram(shader.prog);
+  gl.uniformMatrix4fv(shader.camera,false,camera);
+  gl.uniformMatrix4fv(shader.light,false,light);
+  gl.uniform3fv(shader.sun,sun);
+  gl.uniform3fv(shader.eye,eye);
+  gl.uniform1i(shader.randomTex,0);
+  gl.uniform1i(shader.shadow,2);
+  draw(object);
+}
+function render(){
+  setCamera();
+  updateFlag();
+  gl.bindFramebuffer(gl.FRAMEBUFFER,shadows);
+  gl.enable(gl.DEPTH_TEST);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.viewport(0,0,depthSize,depthSize);
+  gl.useProgram(depthProgram.prog);
+  gl.uniformMatrix4fv(depthProgram.light,false,light);
+  draw(pole); draw(flag);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.viewport(0,0,canvas.width,canvas.height);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.disable(gl.DEPTH_TEST);
+  gl.useProgram(background.prog);
+  gl.uniform1i(background.sky,1);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.enable(gl.DEPTH_TEST);
+  surface(hardwareProgram,pole);
+  surface(clothProgram,flag);
+  gl.bindVertexArray(null);
+}
+function resize() {
+  const w=canvas.clientWidth, h=canvas.clientHeight;
+  const ratio=min(devicePixelRatio||1,2,sqrt(3600000/max(1,w*h)));
+  canvas.width=max(1,Math.round(w*ratio));
+  canvas.height=max(1,Math.round(h*ratio));
+  renderSky();
+  render();
+}
+window.addEventListener('resize',resize);
+
+let paused=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let last=0, accumulated=0, frameId=0;
+function refreshControls(){
+  targetWind=Number(wind.value);
+  wind.style.setProperty('--fill',100*targetWind/Number(wind.max)+'%');
+  wind.setAttribute('aria-valuetext',targetWind+' miles per hour');
+  document.getElementById('speed').textContent=wind.value;
+  toggle.classList.toggle('paused',paused);
+  toggle.setAttribute('aria-label',paused?'Play simulation':'Pause simulation');
+  toggle.title=paused?'Play (Space)':'Pause (Space)';
+}
+wind.addEventListener('input',refreshControls);
+function pause() {
+  paused=!paused;
+  last=0;
+  refreshControls();
+  if(paused) cancelAnimationFrame(frameId);
+  else frameId=requestAnimationFrame(frame);
+}
+toggle.addEventListener('click',pause);
+window.addEventListener('keydown',e=>{
+  if(e.code==='Space' && !e.repeat && e.target!==toggle){
+    e.preventDefault();
+    pause();
+  }
+});
+function aim(e){
+  const x=e.clientX/canvas.clientWidth*2-1, y=1-e.clientY/canvas.clientHeight*2;
+  if(pointer.active){
+    pointer.vx=clamp(pointer.vx+2600*(x-pointer.x),-245,245);
+    pointer.vy=clamp(pointer.vy+1900*(y-pointer.y),-245,245);
+    pointer.push= min(290,pointer.push+1500*Math.hypot(x-pointer.x,y-pointer.y));
+  }
+  pointer.x=x; pointer.y=y;
+  let over=false;
+  for(let i=0;i<p.length;i+=12) {
+    const x0=p[i],y0=p[i+1],z0=p[i+2];
+    const w=camera[3]*x0+camera[7]*y0+camera[11]*z0+camera[15];
+    const dx=(camera[0]*x0+camera[4]*y0+camera[8]*z0+camera[12])/w-x;
+    const dy=(camera[1]*x0+camera[5]*y0+camera[9]*z0+camera[13])/w-y;
+    if(dx*dx+dy*dy<.01){over=true; break;}
+  }
+  canvas.classList.toggle('over',over&&!paused);
+}
+canvas.addEventListener('pointermove',aim);
+canvas.addEventListener('pointerdown',e=>{
+  if(!e.isPrimary || e.button!==0 || paused) return;
+  aim(e);
+  canvas.setPointerCapture(e.pointerId);
+  pointer.active=true; pointer.push=140;
+  canvas.classList.add('pulling');
+});
+canvas.addEventListener('lostpointercapture',()=>{
+  pointer.active=false;
+  pointer.vx=pointer.vy=pointer.push=0;
+  canvas.classList.remove('pulling');
+});
+document.addEventListener('visibilitychange',()=>{last=0;});
+canvas.addEventListener('webglcontextrestored',()=>location.reload());
+function frame(stamp){
+  if(paused) return;
+  // Fixed steps make spring stiffness independent of refresh rate.
+  if(last) accumulated+=min(.05,(stamp-last)*.001);
+  last=stamp;
+  while(accumulated>=dt){ step(); accumulated-=dt; }
+  render();
+  frameId=requestAnimationFrame(frame);
+}
+
+// Warm up to a wind-filled shape, even for a reduced-motion still.
+for(let i=0;i<120;i++) step();
+refreshControls();
+resize();
+if(!paused) frameId=requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
