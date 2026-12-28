@@ -1,0 +1,13 @@
+{
+  "name": "hogwarts-architectural-study",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node serve.mjs",
+    "build": "node tools/standalone.mjs",
+    "export": "node tools/export.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.7"
+  }
+}
